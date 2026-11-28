@@ -98,7 +98,7 @@ cd clash-city-br-api
 npm install
 cp .env.example .env      # fill in your own values
 npx prisma generate
-node server.js
+npm start
 ```
 
 You need:
