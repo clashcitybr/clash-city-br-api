@@ -13,6 +13,16 @@ const fs = require("fs");
 const webpush = require("web-push");
 const liga = require("./liga-guerras");
 
+// Regras puras (sem banco, sem arquivo, sem rede) ficam em lib/ e têm testes em test/
+const { resumirDefesa, textoDefesaCurto, estimarSeguradas, somarDefesasNoMes, rankingDefesasDoMes } = require("./lib/defesas");
+const { ordenarRanking } = require("./lib/ranking");
+const { normalizarTagsSeguidas, normalizarPrefs, querAviso, juntarNomes } = require("./lib/notificacoes");
+const { texto, validarExercito } = require("./lib/ataques");
+const { somaNiveis, melhoriasEntre, conquistaPorNivel } = require("./lib/evolucao");
+const { traduzirLigaGuerra, FREQUENCIA_PT } = require("./lib/clas");
+const { mesAtualTexto, hojeBR } = require("./lib/datas");
+const { autenticarAdmin } = require("./lib/admin");
+
 // Configura VAPID
 webpush.setVapidDetails(
     'mailto:admin@clashcitybr.com',
@@ -67,31 +77,14 @@ function carregarDefesas() {
 
 let defesas = carregarDefesas();
 
-// Regra da Muralha: só conta como DEFESA a base que tomou 0, 1 ou 2 estrelas.
-// Tomou 3 estrelas = a defesa caiu, não soma nada.
-// Os meses gravados antes dessa regra só têm totais; aqui eles são separados.
-// 3 estrelas sempre é 100% de destruição, então estrelas e destruição das que
-// seguraram saem exatas; só a quantidade fica estimada (pega a menor possível)
-// quando o jogador teve defesas misturadas.
+// Meses gravados antes da regra da Muralha só têm totais: separa as defesas
+// seguradas (regra em lib/defesas.js) e grava o arquivo se algo mudou.
 function migrarDefesasAntigas() {
     let mudou = false;
     for (const doMes of Object.values(defesas)) {
         for (const j of Object.values(doMes?.jogadores || {})) {
             if (j.seguradas !== undefined) continue;
-            const d = j.defesas || 0, S = j.estrelasTomadas || 0, D = j.destruicaoTomada || 0, p = j.defesasPerfeitas || 0;
-            let h = null;
-            for (let tent = p; tent <= d; tent++) {           // menor quantidade que fecha a conta
-                const caidas = d - tent, estrelas = S - 3 * caidas, destr = D - 100 * caidas;
-                const comEstrela = tent - p;
-                if (estrelas < comEstrela || estrelas > 2 * comEstrela) continue;
-                if (destr < 0 || (tent > 0 && destr >= 100 * tent)) continue;
-                h = tent; break;
-            }
-            if (h === null) h = p;
-            const caidas = d - h;
-            j.seguradas = h;
-            j.estrelasSeguradas = Math.max(0, S - 3 * caidas);
-            j.destruicaoSegurada = Math.max(0, D - 100 * caidas);
+            Object.assign(j, estimarSeguradas(j));
             mudou = true;
         }
     }
@@ -111,58 +104,12 @@ function salvarDefesas() {
 migrarDefesasAntigas();
 
 // Soma as defesas de uma guerra encerrada no mês dela. Cada guerra entra uma vez só.
-// Conta CADA ataque que a base sofreu, na ordem em que aconteceram:
-//   - 0, 1 ou 2 estrelas = defesa segurada;
-//   - o ataque que deu 3 estrelas = a base caiu, e daí pra frente NADA mais conta
-//     (quem ataca depois disso é só pra bônus/limpeza, não é defesa de verdade).
+// A contagem (o que é defesa segurada) está em lib/defesas.js.
 function registrarDefesasDaGuerra(dadosGuerra, warId, mes) {
     const doMes = defesas[mes] || (defesas[mes] = { guerras: [], jogadores: {} });
     if (doMes.guerras.includes(warId)) return;
 
-    // Ataques do adversário contra a nossa base, agrupados por defensor
-    const nossos = new Map((dadosGuerra.clan?.members || []).map(p => [p.tag, p]));
-    const ataquesPorBase = new Map();
-    for (const inimigo of dadosGuerra.opponent?.members || []) {
-        for (const atq of inimigo.attacks || []) {
-            if (!nossos.has(atq.defenderTag)) continue;
-            if (!ataquesPorBase.has(atq.defenderTag)) ataquesPorBase.set(atq.defenderTag, []);
-            ataquesPorBase.get(atq.defenderTag).push(atq);
-        }
-    }
-
-    // Se a API não mandou os ataques do adversário, usa só o melhor ataque (regra antiga)
-    if (ataquesPorBase.size === 0) {
-        for (const p of nossos.values()) {
-            if (p.opponentAttacks > 0 && p.bestOpponentAttack) ataquesPorBase.set(p.tag, [p.bestOpponentAttack]);
-        }
-    }
-
-    let contadas = 0;
-    for (const [tag, ataques] of ataquesPorBase) {
-        const p = nossos.get(tag);
-        const j = doMes.jogadores[tag] || (doMes.jogadores[tag] = {
-            nome: p.name, cv: p.townhallLevel,
-            defesas: 0, estrelasTomadas: 0, destruicaoTomada: 0, defesasPerfeitas: 0,
-            seguradas: 0, estrelasSeguradas: 0, destruicaoSegurada: 0
-        });
-        j.nome = p.name;
-        j.cv = p.townhallLevel;
-
-        ataques.sort((x, y) => (x.order || 0) - (y.order || 0));
-        for (const atq of ataques) {
-            const estrelas = atq.stars || 0;
-            const destruicao = atq.destructionPercentage || 0;
-            j.defesas += 1;                                  // ataques que contaram
-            j.estrelasTomadas += estrelas;
-            j.destruicaoTomada += destruicao;
-            contadas++;
-            if (estrelas >= 3) break;                        // caiu: o resto não conta
-            j.seguradas = (j.seguradas || 0) + 1;
-            j.estrelasSeguradas = (j.estrelasSeguradas || 0) + estrelas;
-            j.destruicaoSegurada = (j.destruicaoSegurada || 0) + destruicao;
-            if (estrelas === 0) j.defesasPerfeitas += 1;
-        }
-    }
+    const contadas = somarDefesasNoMes(doMes, dadosGuerra);
 
     doMes.guerras.push(warId);
     salvarDefesas();
@@ -196,32 +143,6 @@ function salvarGuerrasDetalhe() {
     } catch (err) {
         console.error("[Guerras] Não foi possível salvar o detalhe:", err.message);
     }
-}
-
-// Ataques sofridos em ordem: conta quantos a base segurou até cair (3 estrelas).
-// "fresh" = caiu logo no 1º ataque, ou seja, a vila não teve defesa.
-function resumirDefesa(ataquesContra) {
-    if (!ataquesContra.length) return { atacada: false };
-    const ordenados = [...ataquesContra].sort((a, b) => (a.order || 0) - (b.order || 0));
-    let seguradas = 0, caiuNo = null, melhorEstrelas = 0, melhorDestruicao = 0;
-    for (let i = 0; i < ordenados.length; i++) {
-        const estrelas = ordenados[i].stars || 0;
-        const destruicao = ordenados[i].destructionPercentage || 0;
-        if (estrelas > melhorEstrelas || (estrelas === melhorEstrelas && destruicao > melhorDestruicao)) {
-            melhorEstrelas = estrelas; melhorDestruicao = destruicao;
-        }
-        if (estrelas >= 3) { caiuNo = i + 1; break; }
-        seguradas++;
-    }
-    return {
-        atacada: true,
-        ataquesSofridos: ordenados.length,
-        seguradas,
-        caiuNo,
-        fresh: caiuNo === 1,
-        melhorEstrelas,
-        melhorDestruicao
-    };
 }
 
 function registrarGuerraDetalhada(dadosGuerra, warId) {
@@ -379,26 +300,6 @@ async function enviarNotificacaoPush(titulo, corpo, icone = '/img/Perfil_COC-rem
 // ------------------------------------------------------------
 const URL_MEU_PAINEL = "https://clashcitybr.github.io/controle-cla/meu-painel.html";
 
-function normalizarTagsSeguidas(lista) {
-    if (!Array.isArray(lista)) return [];
-    const limpas = lista
-        .map(t => String(t || "").trim().toUpperCase())
-        .map(t => (t.startsWith("#") ? t : `#${t}`))
-        .filter(t => /^#[0-9A-Z]{3,15}$/.test(t));
-    return [...new Set(limpas)].slice(0, 10);
-}
-
-// Tipos de aviso que cada celular pode ligar/desligar no Meu Painel.
-// Sem preferência gravada (inscrições antigas) = tudo ligado.
-const TIPOS_AVISO = ["pendente", "resumo", "sequencia", "cla"];
-
-function normalizarPrefs(obj) {
-    const prefs = {};
-    for (const t of TIPOS_AVISO) prefs[t] = !(obj && obj[t] === false);
-    return prefs;
-}
-const querAviso = (sub, tipo) => !(sub.prefs && sub.prefs[tipo] === false);
-
 // avisos: [{ tag, nome, ... }]. Para cada celular junta os avisos das contas
 // que ele segue e monta o texto com umaConta(aviso) ou variasContas(avisos).
 async function enviarPushPessoal(avisos, { tipo, titulo, umaConta, variasContas, url = URL_MEU_PAINEL }) {
@@ -434,63 +335,8 @@ async function enviarPushPessoal(avisos, { tipo, titulo, umaConta, variasContas,
     return enviados;
 }
 
-function juntarNomes(nomes) {
-    if (nomes.length <= 1) return nomes.join("");
-    return `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}`;
-}
-
-function textoDefesaCurto(d) {
-    if (!d || d.parcial) return null;
-    if (!d.atacada) return "🛡️ não foi atacado";
-    if (d.fresh) return "💥 tomou PT fresh";
-    if (d.caiuNo === null) return `🛡️ segurou ${d.seguradas} e não tomou PT`;
-    return `🛡️ segurou ${d.seguradas}, caiu no ${d.caiuNo}º ataque`;
-}
-
 const prisma = new PrismaClient();
 const app = express();
-
-// ============================================================
-// MIDDLEWARE DE AUTENTICAÇÃO ADMIN
-// ============================================================
-const autenticarAdmin = (req, res, next) => {
-    const senha = req.headers['x-admin-key'];
-    if (!senha || senha !== process.env.ADMIN_KEY) {
-        return res.status(401).json({ erro: "Não autorizado. Chave admin inválida." });
-    }
-    next();
-};
-
-// ============================================================
-// CRITÉRIO ÚNICO DO RANKING — usado no fechamento do mês, no
-// histórico e no Hall da Fama, igual ao ranking ao vivo do site:
-//   1º mais guerras (valoriza quem participa)
-//   2º maior média de estrelas
-//   3º maior média de destruição
-//   4º maior Centro de Vila
-// Devolve só quem guerreou no mês, já com a posição recalculada.
-// ============================================================
-function ordenarRanking(lista) {
-    const media = (total, guerras, guardada) =>
-        (guerras > 0 && typeof total === "number") ? total / guerras : (guardada || 0);
-
-    return (Array.isArray(lista) ? lista : [])
-        .filter(j => j && (j.guerras ?? 1) > 0)
-        .map(j => ({
-            j,
-            guerras: j.guerras || 0,
-            estrelas: media(j.totalEstrelas, j.guerras, j.mediaEstrelas),
-            // a média de destruição guardada já vem dividida por 2 (2 ataques)
-            destruicao: media(j.totalDestruicao, j.guerras, (j.mediaPorcentagem || 0) * 2),
-            cv: Number(j.cv) || 0
-        }))
-        .sort((a, b) =>
-            b.guerras - a.guerras ||
-            b.estrelas - a.estrelas ||
-            b.destruicao - a.destruicao ||
-            b.cv - a.cv)
-        .map((x, i) => ({ ...x.j, posicao: i + 1 }));
-}
 
 // Soma uma guerra no histórico do mês em que ela começou (mês já fechado)
 async function somarGuerraNoHistorico(dadosGuerra, warId, mes) {
@@ -868,17 +714,6 @@ const CACHE_FAMILIA_MS = 2 * 60 * 1000;
 const CACHE_CLAS_MS = 60 * 60 * 1000;
 let cacheClas = { em: 0, dados: null, buscando: null };
 
-const LIGAS_PT = {
-    "Champion League": "Campeão", "Master League": "Mestre", "Crystal League": "Cristal",
-    "Gold League": "Ouro", "Silver League": "Prata", "Bronze League": "Bronze"
-};
-function traduzirLigaGuerra(nome) {
-    if (!nome || nome === "Unranked") return null;
-    const m = nome.match(/^(.+ League)\s*(I{1,3})?$/);
-    return m && LIGAS_PT[m[1]] ? `${LIGAS_PT[m[1]]}${m[2] ? " " + m[2].length : ""}` : nome;
-}
-const FREQUENCIA_PT = { always: "Sempre", moreThanOncePerWeek: "Mais de 1x por semana", oncePerWeek: "1x por semana", lessThanOncePerWeek: "Menos de 1x por semana", never: "Nunca", unknown: null };
-
 async function buscarResumoClas() {
     const headers = { 'Authorization': `Bearer ${process.env.CLASH_API_KEY}`, 'Accept': 'application/json' };
     const clasDaPagina = { ...liga.CLAS_LIGA, parceiro: "#2CYRC8VQL" };
@@ -1115,29 +950,7 @@ app.get("/jogador/:tag/guerras", async (request, response) => {
 // ROTA: DEFESAS DO MÊS ("Muralha do Mês")
 // ============================================================
 function rankingDefesas(mes) {
-    const doMes = defesas[mes];
-    return Object.entries(doMes?.jogadores || {})
-        .map(([tag, j]) => {
-            const seguradas = j.seguradas || 0;
-            return {
-                tag, ...j,
-                seguradas,
-                ataquesSofridos: j.defesas,
-                caidas: j.defesas - seguradas,
-                mediaEstrelas: seguradas ? +(j.estrelasSeguradas / seguradas).toFixed(2) : null,
-                mediaDestruicao: seguradas ? +(j.destruicaoSegurada / seguradas).toFixed(1) : null
-            };
-        })
-        .filter(j => j.seguradas > 0)
-        .sort((a, b) => b.seguradas - a.seguradas
-            || b.defesasPerfeitas - a.defesasPerfeitas
-            || a.mediaEstrelas - b.mediaEstrelas
-            || a.mediaDestruicao - b.mediaDestruicao);
-}
-
-function mesAtualTexto() {
-    const hoje = new Date();
-    return `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`;
+    return rankingDefesasDoMes(defesas[mes]);
 }
 
 // ============================================================
@@ -1283,10 +1096,6 @@ function salvarEvolucao() {
     }
 }
 
-function hojeBR() {
-    return new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });   // AAAA-MM-DD
-}
-
 let evolucaoRodando = false;
 async function registrarEvolucaoDiaria() {
     const hoje = hojeBR();
@@ -1336,25 +1145,6 @@ async function registrarEvolucaoDiaria() {
     } finally {
         evolucaoRodando = false;
     }
-}
-
-const somaNiveis = obj => Object.values(obj || {}).reduce((n, v) => n + (v || 0), 0);
-
-// Compara duas fotos seguidas e lista o que subiu
-function melhoriasEntre(antes, depois) {
-    const lista = [];
-    if (depois.cv > antes.cv) lista.push({ data: depois.data, tipo: "cv", nome: "Centro de Vila", de: antes.cv, para: depois.cv });
-    else if (depois.armaCv && depois.armaCv > (antes.armaCv || 0) && depois.cv === antes.cv)
-        lista.push({ data: depois.data, tipo: "arma", nome: "Arma do CV", de: antes.armaCv || 0, para: depois.armaCv });
-    for (const [nome, nivel] of Object.entries(depois.herois || {})) {
-        const ant = antes.herois?.[nome] || 0;
-        if (nivel > ant) lista.push({ data: depois.data, tipo: "heroi", nome, de: ant, para: nivel });
-    }
-    for (const [nome, nivel] of Object.entries(depois.equipamentos || {})) {
-        const ant = antes.equipamentos?.[nome] || 0;
-        if (nivel > ant) lista.push({ data: depois.data, tipo: "equip", nome, de: ant, para: nivel });
-    }
-    return lista;
 }
 
 // Quem mais subiu heróis + equipamentos em cada mês já encerrado
@@ -1415,21 +1205,6 @@ app.get("/jogador/:tag/evolucao", (request, response) => {
 // Tudo calculado com o que já está guardado: ataques no banco,
 // temporadas fechadas, defesas por mês e guerras em detalhe.
 // ============================================================
-const NIVEIS = ["Bronze", "Prata", "Ouro", "Diamante"];
-
-function conquistaPorNivel(base, valor, metas) {
-    let nivel = -1;
-    metas.forEach((m, i) => { if (valor >= m) nivel = i; });
-    const proxima = metas[nivel + 1];
-    return {
-        ...base,
-        conquistada: nivel >= 0,
-        nivel: nivel >= 0 ? NIVEIS[nivel] : null,
-        valor,
-        progresso: proxima ? { atual: valor, meta: proxima } : null
-    };
-}
-
 app.get("/jogador/:tag/conquistas", async (request, response) => {
     let tag = String(request.params.tag || "").trim().toUpperCase();
     if (!tag.startsWith("#")) tag = `#${tag}`;
@@ -1732,37 +1507,6 @@ function salvarAtaques() {
     const temporario = `${ARQUIVO_ATAQUES}.tmp`;
     fs.writeFileSync(temporario, JSON.stringify(ataques, null, 2));
     fs.renameSync(temporario, ARQUIVO_ATAQUES);
-}
-
-const DIFICULDADES = ["facil", "medio", "dificil"];
-const texto = (v, max) => String(v ?? "").trim().slice(0, max);
-
-// Valida o que veio do painel. Devolve { erro } ou { exercito }.
-function validarExercito(corpo) {
-    const cv = parseInt(corpo?.cv, 10);
-    const nome = texto(corpo?.nome, 60);
-    const link = texto(corpo?.link, 600);
-    const dificuldade = DIFICULDADES.includes(corpo?.dificuldade) ? corpo.dificuldade : "medio";
-    const video = texto(corpo?.video, 300);
-
-    if (!(cv >= 1 && cv <= 30)) return { erro: "Escolha o Centro de Vila." };
-    if (!nome) return { erro: "Dê um nome para o ataque." };
-    // Só aceita o link oficial de "copiar exército" do jogo
-    if (!/^https:\/\/link\.clashofclans\.com\/\S*action=CopyArmy\S*army=/i.test(link)) {
-        return { erro: "O link precisa ser o de copiar exército do jogo (link.clashofclans.com ... action=CopyArmy)." };
-    }
-    // Vídeo é opcional; quando vier, só aceita YouTube ou Instagram
-    if (video && !/^https:\/\/((www|m)\.)?(youtube\.com|youtu\.be|instagram\.com)\/\S+$/i.test(video)) {
-        return { erro: "O vídeo precisa ser um link do YouTube ou do Instagram." };
-    }
-    return {
-        exercito: {
-            cv, nome, link, dificuldade,
-            composicao: texto(corpo?.composicao, 200),
-            dica: texto(corpo?.dica, 500),
-            video
-        }
-    };
 }
 
 // Público: tudo que a página Ataques e o perfil precisam
@@ -2128,7 +1872,6 @@ async function processarDadosGuerra(dadosGuerra) {
                 catch (err) { console.error("[Push pessoal] Fim de guerra:", err.message); }
             }
         }
-
 
 }
 

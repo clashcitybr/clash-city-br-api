@@ -108,6 +108,36 @@ You need:
 
 On the first run, scan the QR code shown in the terminal to connect WhatsApp. The session is saved locally and is never committed.
 
+## Project structure
+
+```
+server.js           Express app: routes, scheduled jobs, WhatsApp and push integration
+liga-guerras.js     Clan War League (CWL) module: rounds, standings and alerts
+lib/                Pure business rules, with no database, file or network access
+  defesas.js        War defense rules ("Wall of the Month"): what counts as a held defense
+  ranking.js        Single ranking criterion used by the live ranking, history and Hall of Fame
+  notificacoes.js   Push subscription clean-up and notification preferences
+  ataques.js        Validation of recommended armies (official copy-army links only)
+  evolucao.js       Account progress between snapshots and achievement tiers
+  clas.js           Translation of league names to Portuguese
+  datas.js          Month and day helpers (Brasília time zone)
+  admin.js          Admin key middleware
+test/               Automated tests (Node's built-in test runner)
+prisma/             Database schema
+```
+
+The one-off maintenance scripts (`investigar-liga.js`, `recuperar-guerras.js`, `recuperar-defesas-ngrok.py`) stay in the root on purpose: they read and write files next to themselves on the server.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests cover the rules that decide what users see: ranking order, which defenses count for the "Wall of the Month", the CWL standings and X-ray, army validation, push preferences and the admin key check. They need no database, token or internet connection.
+
+They run automatically on every push and pull request through GitHub Actions (`.github/workflows/testes.yml`).
+
 ## Environment variables
 
 See [`.env.example`](.env.example):
