@@ -1,26 +1,27 @@
 {
-  "name": "back-cla",
+  "name": "clash-city-br-api",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "REST API for Clash City BR: syncs Clash of Clans war data, stores history in MongoDB and serves rankings, profiles and league tools",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js",
+    "prisma:generate": "prisma generate"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
   "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@prisma/client": "^6.19.3",
+    "@whiskeysockets/baileys": "^6.7.24",
     "axios": "^1.18.0",
     "cors": "^2.8.6",
     "dotenv": "^16.6.1",
     "express": "^5.2.1",
     "node-cron": "^4.4.1",
+    "pino": "^10.4.0",
     "qrcode-terminal": "^0.12.0",
-    "web-push": "^3.6.7",
-    "whatsapp-web.js": "^1.34.7"
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
-    "@prisma/client": "^6.19.3",
     "prisma": "^6.19.3"
   }
 }
