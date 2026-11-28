@@ -676,4 +676,8 @@ function registrarRotasLiga(app, opcoes) {
     });
 }
 
-module.exports = { registrarRotasLiga, buscarGuerraAtualDaLiga, sincronizarAlertasDaLiga, atualizarHistoricoLiga, parseDataCoC, CLAS_LIGA };
+module.exports = {
+    registrarRotasLiga, buscarGuerraAtualDaLiga, sincronizarAlertasDaLiga, atualizarHistoricoLiga, parseDataCoC, CLAS_LIGA,
+    // Funções puras exportadas só para os testes (test/liga.test.js)
+    resultadoDe, resumoLado, distribuicaoCV, perfilDoTime, novaEstat, somarGuerra, resumoEstat, montarRaioX
+};
