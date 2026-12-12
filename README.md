@@ -58,7 +58,7 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 | GET | `/copias-membros` 🔒 | Copies of the members table taken before each reset |
 | GET | `/historico` | List of archived seasons |
 | GET | `/historico/:mes` | Ranking of an archived month |
-| GET | `/retrospectiva` | Month recap of the last closed month: podium, most 3-star attacks, defense leader ("Muralha"), best 3-star streak |
+| GET | `/retrospectiva` | Month recap of the last closed month: podium, defense leader ("Muralha"), plus most 3-star attacks and best 3-star streak (not shown on the card) |
 | GET | `/retrospectiva/:mes` | Same recap for a given closed month (`YYYY-MM`) |
 | GET | `/capital/:cla` | Clan Capital data |
 
