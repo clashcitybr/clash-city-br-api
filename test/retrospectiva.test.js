@@ -80,14 +80,13 @@ test("montarRetrospectiva: mês inválido dá erro", () => {
     assert.throws(() => montarRetrospectiva({ mes: "xx" }));
 });
 
-test("textoWhatsApp: curto, com pódio, destaques e link", () => {
+test("textoWhatsApp: curto, com pódio, Muralha e link", () => {
     const r = montarRetrospectiva({ mes: "2026-11", snapshot, ataques, defesasDoMes, guerras });
     const t = textoWhatsApp(r, "https://clashcitybr.github.io/controle-cla/retrospectiva.html?mes=2026-11");
     assert.match(t, /Retrospectiva de Novembro de 2026/);
     assert.match(t, /🥇 Ana\n🥈 Bia\n🥉 Caio/);
-    assert.match(t, /Mais 3★:\* Ana \(5\)/);
-    assert.match(t, /Muralha:\* Caio \(segurou 3\)/);
-    assert.match(t, /Sequência:\* Bia \(4 seguidos de 3★\)/);
+    assert.match(t, /Muralha do mês:\* Caio \(segurou 3 ataques\)/);
+    assert.doesNotMatch(t, /Mais 3★|Sequência/);
     assert.match(t, /3 guerras · 2 vitórias · 75% de 3★/);
     assert.ok(t.endsWith("?mes=2026-11"));
     assert.ok(t.split("\n").length <= 14);
