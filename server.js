@@ -22,6 +22,7 @@ const { somaNiveis, melhoriasEntre, conquistaPorNivel } = require("./lib/evoluca
 const { traduzirLigaGuerra, FREQUENCIA_PT } = require("./lib/clas");
 const { mesAtualTexto, hojeBR } = require("./lib/datas");
 const { autenticarAdmin } = require("./lib/admin");
+const temporadas = require("./lib/temporadas");
 
 // Configura VAPID
 webpush.setVapidDetails(
@@ -1667,6 +1668,167 @@ app.get("/jogador/:tag", async (request, response) => {
 // ROTA 2: SINCRONIZAÇÃO COM A SUPERCELL E DISPARO DO WHATSAPP
 // ============================================================
 // ============================================================
+// MENSAGENS DE GUERRA NO WHATSAPP (guerra declarada e guerra encerrada)
+// ============================================================
+const URL_SITE = "https://clashcitybr.github.io/";
+const HORAS_MAX_AVISO_ENCERRADA = 6;   // depois disso a notícia já está velha
+
+// "CV17 ×3 · CV16 ×5 · ..."
+function contagemCVs(membros) {
+    const porCV = {};
+    for (const m of membros || []) porCV[m.townhallLevel] = (porCV[m.townhallLevel] || 0) + 1;
+    return Object.keys(porCV).map(Number).sort((a, b) => b - a)
+        .map(cv => `CV${cv} ×${porCV[cv]}`).join(" · ");
+}
+
+// "hoje às 21:30" / "amanhã às 09:00" / "28/11 às 21:30" (horário de Brasília)
+function textoHorarioBrasilia(data) {
+    if (!data || isNaN(data)) return null;
+    const fuso = { timeZone: "America/Sao_Paulo" };
+    const dia = d => d.toLocaleDateString("pt-BR", fuso);
+    const hora = data.toLocaleTimeString("pt-BR", { ...fuso, hour: "2-digit", minute: "2-digit" });
+    const agora = new Date();
+    const amanha = new Date(agora.getTime() + 24 * 60 * 60 * 1000);
+    if (dia(data) === dia(agora)) return `hoje às ${hora}`;
+    if (dia(data) === dia(amanha)) return `amanhã às ${hora}`;
+    return `${dia(data).slice(0, 5)} às ${hora}`;
+}
+
+function textoPlacar(nos, eles) {
+    const n = nos?.stars || 0, e = eles?.stars || 0;
+    let situacao;
+    if (n !== e) situacao = n > e ? "estamos ganhando" : "estamos perdendo";
+    else {
+        const dn = nos?.destructionPercentage || 0, de = eles?.destructionPercentage || 0;
+        situacao = dn === de ? "empatado" : (dn > de ? "ganhando na destruição" : "perdendo na destruição");
+    }
+    return `📊 Placar agora: *${n}★* x *${e}★* (${situacao})`;
+}
+
+function montarMsgGuerraDeclarada(g) {
+    const nos = g.clan || {}, eles = g.opponent || {};
+    const tamanho = g.teamSize || (nos.members || []).length;
+    const ataques = g.attacksPerMember || 2;
+    const inicio = textoHorarioBrasilia(liga.parseDataCoC(g.startTime));
+
+    let msg = `⚔️ *GUERRA DECLARADA!* ⚔️\n\n`;
+    msg += `*${nos.name || "Clash City BR"}* 🆚 *${eles.name || "adversário"}*${eles.clanLevel ? ` (nível ${eles.clanLevel})` : ""}\n`;
+    msg += `📏 ${tamanho} x ${tamanho} · ${ataques} ${ataques === 1 ? "ataque" : "ataques"} por membro\n`;
+    if (inicio) msg += `⏰ Ataques liberados ${inicio} (horário de Brasília)\n`;
+
+    const cvNos = contagemCVs(nos.members), cvEles = contagemCVs(eles.members);
+    if (cvNos || cvEles) {
+        msg += `\n🛡️ *Força dos times*\n`;
+        if (cvNos) msg += `Nós:  ${cvNos}\n`;
+        if (cvEles) msg += `Eles: ${cvEles}\n`;
+    }
+
+    const escalados = [...(nos.members || [])].sort((a, b) => (a.mapPosition || 0) - (b.mapPosition || 0));
+    if (escalados.length) {
+        msg += `\n👥 *Escalados*\n`;
+        escalados.forEach((m, i) => { msg += `${i + 1}. ${m.name} (CV${m.townhallLevel})\n`; });
+    }
+
+    msg += `\n🌐 Acompanhe a guerra no site: ${URL_SITE}`;
+    return msg;
+}
+
+// Quantas vitórias seguidas, contando da guerra mais recente para trás
+function vitoriasSeguidas() {
+    const lista = Object.values(guerrasDetalhe).sort((a, b) => String(b.warId).localeCompare(String(a.warId)));
+    let n = 0;
+    while (n < lista.length && lista[n].resultado === "vitoria") n++;
+    return n;
+}
+
+function montarMsgGuerraEncerrada(g) {
+    const nos = g.clan || {}, eles = g.opponent || {};
+    const membros = nos.members || [];
+    const permitidos = g.attacksPerMember || 2;
+
+    let resultado = "empate";
+    if ((nos.stars || 0) !== (eles.stars || 0)) resultado = (nos.stars || 0) > (eles.stars || 0) ? "vitoria" : "derrota";
+    else if ((nos.destructionPercentage || 0) !== (eles.destructionPercentage || 0))
+        resultado = (nos.destructionPercentage || 0) > (eles.destructionPercentage || 0) ? "vitoria" : "derrota";
+    const titulo = { vitoria: "🏆 *VITÓRIA!*", derrota: "💀 *DERROTA*", empate: "🤝 *EMPATE*" }[resultado];
+
+    const pct = v => `${(v || 0).toFixed(1).replace(".", ",")}%`;
+    const usados = membros.reduce((n, m) => n + (m.attacks?.length || 0), 0);
+
+    let msg = `🏁 *GUERRA ENCERRADA* 🏁\n\n${titulo}\n`;
+    msg += `${nos.name || "Clash City BR"} *${nos.stars || 0}★* (${pct(nos.destructionPercentage)}) x *${eles.stars || 0}★* (${pct(eles.destructionPercentage)}) ${eles.name || "adversário"}\n`;
+    msg += `⚔️ Ataques usados: ${usados} de ${membros.length * permitidos}\n`;
+
+    // Placar de cada membro
+    const desempenho = membros.map(m => ({
+        nome: m.name,
+        feitos: m.attacks?.length || 0,
+        estrelas: (m.attacks || []).reduce((n, a) => n + (a.stars || 0), 0),
+        destruicao: (m.attacks || []).reduce((n, a) => n + (a.destructionPercentage || 0), 0),
+        bagres: (m.attacks || []).filter(a => (a.stars || 0) <= 1).map(a => a.stars || 0)
+    }));
+
+    const destaques = [];
+    const perfeitos = desempenho.filter(d => d.estrelas === permitidos * 3);
+    if (perfeitos.length) {
+        destaques.push(`💯 *Fizeram ${permitidos * 3} estrelas:* ${juntarNomes(perfeitos.map(d => d.nome))}`);
+    } else {
+        // Ninguém fechou: mostra quem foi melhor (mais estrelas, desempate pela destruição)
+        const melhor = [...desempenho].filter(d => d.feitos)
+            .sort((a, b) => b.estrelas - a.estrelas || b.destruicao - a.destruicao)[0];
+        if (melhor) destaques.push(`👑 *Destaque:* ${melhor.nome} (${melhor.estrelas}★ · ${Math.round(melhor.destruicao)}%)`);
+    }
+
+    // Muralha: base atacada que ninguém derrubou com 3★ (a que segurou mais ataques)
+    const contraNos = {};
+    for (const inimigo of eles.members || []) {
+        for (const atq of inimigo.attacks || []) {
+            (contraNos[atq.defenderTag] = contraNos[atq.defenderTag] || []).push(atq);
+        }
+    }
+    const temListaInimiga = Object.keys(contraNos).length > 0;
+    const muralhas = membros.map(m => {
+        const sofridos = temListaInimiga ? (contraNos[m.tag] || []) : [];
+        const qtd = temListaInimiga ? sofridos.length : (m.opponentAttacks || 0);
+        const melhor = temListaInimiga
+            ? Math.max(0, ...sofridos.map(a => a.stars || 0))
+            : (m.bestOpponentAttack?.stars || 0);
+        const destr = temListaInimiga
+            ? Math.max(0, ...sofridos.map(a => a.destructionPercentage || 0))
+            : (m.bestOpponentAttack?.destructionPercentage || 0);
+        return { nome: m.name, qtd, melhor, destr };
+    }).filter(x => x.qtd > 0 && x.melhor < 3)
+      .sort((a, b) => b.qtd - a.qtd || a.melhor - b.melhor || a.destr - b.destr);
+    if (muralhas.length) {
+        const mu = muralhas[0];
+        destaques.push(`🛡️ *Muralha:* ${mu.nome} (segurou ${mu.qtd} ${mu.qtd === 1 ? "ataque" : "ataques"} sem tomar 3★)`);
+    }
+
+    const bagres = desempenho.filter(d => d.bagres.length)
+        .map(d => `${d.nome} (${d.bagres.map(e => `${e}★`).join(", ")})`);
+    if (bagres.length) destaques.push(`🐟 *Bagres da guerra:* ${juntarNomes(bagres)}`);
+
+    const naoAtacaram = desempenho.filter(d => d.feitos === 0).map(d => d.nome);
+    if (naoAtacaram.length) destaques.push(`😴 *Não atacaram:* ${juntarNomes(naoAtacaram)}`);
+
+    if (permitidos > 1) {
+        const incompletos = desempenho.filter(d => d.feitos > 0 && d.feitos < permitidos).map(d => d.nome);
+        const rotulo = permitidos === 2 ? "Só 1 ataque" : "Não usaram todos os ataques";
+        if (incompletos.length) destaques.push(`⚠️ *${rotulo}:* ${juntarNomes(incompletos)}`);
+    }
+
+    if (destaques.length) msg += `\n${destaques.join("\n")}\n`;
+
+    if (resultado === "vitoria") {
+        const seguidas = vitoriasSeguidas();
+        if (seguidas >= 2) msg += `\n🔥 ${seguidas} vitórias seguidas!\n`;
+    }
+
+    msg += `\n🌐 Detalhes no site: ${URL_SITE}`;
+    return msg;
+}
+
+// ============================================================
 // PROCESSAMENTO DE UMA GUERRA (avisos, ataques, ranking, defesas)
 // Usado pela varredura normal e pela recuperação de guerra perdida.
 // ============================================================
@@ -1685,6 +1847,14 @@ async function processarDadosGuerra(dadosGuerra) {
                     '⚔️ GUERRA INICIADA!',
                     `Clash City BR vs ${dadosGuerra.opponent?.name || 'adversário'} — Período de preparação começou!`
                 );
+            }
+
+            // WhatsApp: guerra declarada (chave própria, para não depender do push)
+            const chaveDeclarada = `whats_declarada_${warId}`;
+            const jaDeclarou = await prisma.ataqueAnunciado.findUnique({ where: { idAtaque: chaveDeclarada } });
+            if (!jaDeclarou) {
+                await prisma.ataqueAnunciado.create({ data: { idAtaque: chaveDeclarada } });
+                await enviarMensagemWhatsApp(montarMsgGuerraDeclarada(dadosGuerra));
             }
         }
 
@@ -1747,6 +1917,7 @@ async function processarDadosGuerra(dadosGuerra) {
                         mensagem += `• *${m.name}* (Falta ${pendentes} ataque${pendentes > 1 ? 's' : ''})\n`;
                     });
 
+                    mensagem += `\n${textoPlacar(dadosGuerra.clan, dadosGuerra.opponent)}\n`;
                     mensagem += `\nPrograme seu ataque para garantir o PT. Não prejudique o clã seu Bagre! 🏰⚔️`;
                     await enviarMensagemWhatsApp(mensagem);
 
@@ -1871,6 +2042,21 @@ async function processarDadosGuerra(dadosGuerra) {
                 try { await avisarFimDeGuerraPessoal(warId); }
                 catch (err) { console.error("[Push pessoal] Fim de guerra:", err.message); }
             }
+
+            // WhatsApp: guerra encerrada (uma vez por guerra; não manda notícia velha)
+            const chaveEncerrada = `whats_encerrada_${warId}`;
+            const fimGuerra = liga.parseDataCoC(dadosGuerra.endTime);
+            const horasDesdeFim = fimGuerra ? (Date.now() - fimGuerra) / (1000 * 60 * 60) : NaN;
+            const jaEncerrou = await prisma.ataqueAnunciado.findUnique({ where: { idAtaque: chaveEncerrada } });
+            if (!jaEncerrou) {
+                await prisma.ataqueAnunciado.create({ data: { idAtaque: chaveEncerrada } });
+                if (horasDesdeFim <= HORAS_MAX_AVISO_ENCERRADA) {
+                    try { await enviarMensagemWhatsApp(montarMsgGuerraEncerrada(dadosGuerra)); }
+                    catch (err) { console.error("[WhatsApp] Guerra encerrada:", err.message); }
+                } else {
+                    console.log(`[WhatsApp] Guerra ${warId} acabou há ${isNaN(horasDesdeFim) ? "?" : horasDesdeFim.toFixed(1)}h — resumo não enviado.`);
+                }
+            }
         }
 
 }
@@ -1987,11 +2173,12 @@ cron.schedule("*/15 * * * *", async () => {
         console.error("Aviso da varredura automatizada:", err.response?.data?.mensagem || err.message);
     }
 
-    // Alertas da Liga (bagre e fim de rodada) — só fazem algo se o clã estiver em Liga
+    // Alertas da Liga (rodada, bagre, fim de rodada e liga encerrada) — só fazem algo se o clã estiver em Liga
     try {
         const resumo = await liga.sincronizarAlertasDaLiga();
-        if (resumo.emLiga && (resumo.bagres.length > 0 || resumo.avisoFim)) {
-            console.log(`[LIGA] Alertas: ${resumo.bagres.length} bagre(s)${resumo.avisoFim ? ' + aviso de fim de rodada' : ''}${resumo.primeiraVez ? ' (primeira varredura: só registrado, sem enviar)' : ''}.`);
+        const enviados = resumo.bagres.length + resumo.avisosFim.length + resumo.rodadas.length + resumo.encerradas.length;
+        if (resumo.emLiga && enviados > 0) {
+            console.log(`[LIGA] Alertas enviados: ${resumo.rodadas.length} rodada(s), ${resumo.bagres.length} bagre(s), ${resumo.avisosFim.length} aviso(s) de fim, ${resumo.encerradas.length} liga(s) encerrada(s).`);
         }
     } catch (err) {
         console.error("[LIGA] Falha na varredura de alertas:", err.response?.status || err.message);
@@ -1999,19 +2186,20 @@ cron.schedule("*/15 * * * *", async () => {
 });
 
 // ============================================================
-// CRON MENSAL: todo dia 1 às 00:05
+// CRON MENSAL: todo dia 1 às 00:05 de Brasília (com fuso fixo: se a VM
+// estiver em UTC, sem isso o mês fecharia às 21:05 do último dia)
+// Chama a função direto, sem passar pela rota HTTP.
 // ============================================================
 cron.schedule("5 0 1 * *", async () => {
     console.log("[CRON MENSAL] Iniciando fechamento de temporada...");
     try {
-        await axios.post(`http://localhost:3333/fechar-temporada`, {}, {
-            headers: { 'x-admin-key': process.env.ADMIN_KEY }
-        });
-        console.log("[CRON MENSAL] Temporada fechada com sucesso.");
+        const { status, corpo } = await temporadas.fecharTemporada(prisma, { origem: "cron" });
+        if (status === 200) console.log("[CRON MENSAL] Temporada fechada com sucesso.");
+        else console.error("[CRON MENSAL] Temporada não fechada:", corpo.erro || corpo.mensagem);
     } catch (err) {
-        console.error("[CRON MENSAL] Erro ao fechar temporada:", err.response?.data || err.message);
+        console.error("[CRON MENSAL] Erro ao fechar temporada:", err.message);
     }
-});
+}, { timezone: "America/Sao_Paulo" });
 // ============================================================
 // ROTA: PROCESSAR WARLOG
 // ============================================================
@@ -2077,46 +2265,52 @@ app.post("/processar-warlog", autenticarAdmin, async (request, response) => {
 // ============================================================
 // ROTA: FECHAR TEMPORADA
 // ============================================================
+// Cada fechamento vira uma versão nova do mês e, antes de zerar, os
+// membros são copiados (regras em lib/temporadas.js).
 app.post("/fechar-temporada", autenticarAdmin, async (request, response) => {
     try {
-        const membros = await prisma.membro.findMany({ orderBy: { totalEstrelas: "desc" } });
-
-        if (membros.length === 0) {
-            return response.status(400).json({ mensagem: "Nenhum membro encontrado para arquivar." });
-        }
-
-        const agora = new Date();
-        const mesAnterior = new Date(agora.getFullYear(), agora.getMonth() - 1, 1);
-        const mes = `${mesAnterior.getFullYear()}-${String(mesAnterior.getMonth() + 1).padStart(2, '0')}`;
-
-        const existente = await prisma.temporada.findUnique({ where: { mes } });
-        if (existente && request.query.forcar !== "1") {
-            return response.status(409).json({ erro: `Temporada ${mes} já foi arquivada. Use ?forcar=1 para sobrescrever.` });
-        }
-        // Só entra no arquivo do mês quem participou de pelo menos uma guerra.
-        // Quem saiu do clã (ou não guerreou) continua na tabela de membros,
-        // mas não aparece no ranking arquivado com tudo zerado.
-        const snapshot = ordenarRanking(membros.filter(m => m.guerras > 0).map((m) => ({
-            tag: m.tag,
-            nome: m.nome,
-            cv: m.cv,
-            status: m.status,
-            totalEstrelas: m.totalEstrelas,
-            totalDestruicao: m.totalDestruicao,
-            guerras: m.guerras,
-            mediaEstrelas: m.guerras > 0 ? parseFloat((m.totalEstrelas / m.guerras).toFixed(2)) : 0,
-            mediaPorcentagem: m.guerras > 0 ? parseFloat(((m.totalDestruicao / m.guerras) / 2).toFixed(2)) : 0
-        })));
-
-        await prisma.temporada.upsert({ where: { mes }, update: { snapshot }, create: { mes, snapshot } });
-        await prisma.membro.updateMany({ data: { totalEstrelas: 0, totalDestruicao: 0, guerras: 0, guerrasIds: [] } });
-        await prisma.ataqueAnunciado.deleteMany({});
-        await prisma.ataqueBagreAnunciado.deleteMany({});
-
-        console.log(`[TEMPORADA] Mês ${mes} arquivado com ${snapshot.length} participantes (de ${membros.length} membros no banco).`);
-        return response.status(200).json({ mensagem: `Temporada ${mes} arquivada com sucesso!`, membrosArquivados: snapshot.length });
+        const { status, corpo } = await temporadas.fecharTemporada(prisma, {
+            forcar: request.query.forcar === "1",
+            origem: "admin"
+        });
+        return response.status(status).json(corpo);
     } catch (error) {
         return response.status(500).json({ erro: "Falha ao fechar temporada.", detalhe: error.message });
+    }
+});
+
+// Versões salvas de um mês (admin)
+app.get("/historico/:mes/versoes", autenticarAdmin, async (request, response) => {
+    try {
+        return response.status(200).json(await temporadas.listarVersoes(prisma, request.params.mes));
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
+    }
+});
+
+// Volta o mês para uma versão antiga. Vira mais uma versão; nada é apagado.
+app.post("/historico/:mes/restaurar/:versao", autenticarAdmin, async (request, response) => {
+    try {
+        const versao = parseInt(request.params.versao, 10);
+        if (!Number.isInteger(versao) || versao < 1) return response.status(400).json({ erro: "Versão inválida." });
+        const { status, corpo } = await temporadas.restaurarVersao(prisma, request.params.mes, versao, { origem: "admin" });
+        return response.status(status).json(corpo);
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
+    }
+});
+
+// Cópias dos membros feitas antes de zerar (admin). Só o resumo; a cópia
+// inteira fica no banco, na coleção CopiaMembros.
+app.get("/copias-membros", autenticarAdmin, async (request, response) => {
+    try {
+        const copias = await prisma.copiaMembros.findMany({ orderBy: { criadoEm: "desc" }, take: 50 });
+        return response.status(200).json(copias.map(c => ({
+            id: c.id, motivo: c.motivo, origem: c.origem, criadoEm: c.criadoEm,
+            membros: Array.isArray(c.membros) ? c.membros.length : 0
+        })));
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
     }
 });
 
@@ -2147,17 +2341,8 @@ app.get("/historico/:mes", async (request, response) => {
     }
 });
 
-// ============================================================
-// ROTA: ZERAR BANCO
-// ============================================================
-app.delete("/limpar-banco", autenticarAdmin, async (request, response) => {
-    try {
-        await prisma.membro.deleteMany({});
-        return response.status(200).json({ mensagem: "Banco de dados resetado com sucesso!" });
-    } catch (error) {
-        return response.status(500).json({ erro: error.message });
-    }
-});
+// A rota DELETE /limpar-banco (apagava todos os membros só com a chave
+// de admin) foi removida em dez/2026: nenhuma página usava.
 
 // ============================================================
 // ROTA PROXY: INSTAGRAM

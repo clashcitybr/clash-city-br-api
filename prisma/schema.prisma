@@ -58,3 +58,26 @@ model ConvocacaoCWL {
   membros      String[]
   atualizadoEm DateTime @default(now())
 }
+// Cada fechamento de mês vira uma versão nova; nenhuma é sobrescrita.
+// A tabela Temporada continua com a versão mais nova (é a que o site lê).
+model TemporadaVersao {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  mes            String
+  versao         Int
+  snapshot       Json
+  origem         String
+  motivo         String?
+  copiaMembrosId String?
+  criadoEm       DateTime @default(now())
+
+  @@unique([mes, versao])
+}
+
+// Cópia completa da tabela de membros, feita antes de zerar
+model CopiaMembros {
+  id       String   @id @default(auto()) @map("_id") @db.ObjectId
+  motivo   String
+  origem   String
+  membros  Json
+  criadoEm DateTime @default(now())
+}

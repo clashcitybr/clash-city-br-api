@@ -15,7 +15,7 @@ test("resultadoDe: estrelas primeiro, depois destruição", () => {
 });
 
 test("distribuicaoCV agrupa por faixa", () => {
-    assert.deepEqual(liga.distribuicaoCV([18, 17, 17, 16, 15, 12]), { cv18: 1, cv17: 2, cv16: 1, cv15menos: 2 });
+    assert.deepEqual(liga.distribuicaoCV([18, 17, 17, 16, 15, 12]), { cv19: 0, cv18: 1, cv17: 2, cv16: 1, cv15menos: 2 });
 });
 
 test("perfilDoTime ordena pela posição no mapa e calcula o CV médio", () => {

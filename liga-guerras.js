@@ -146,12 +146,12 @@ function resumoLado(lado) {
 // do grupo está atacando e defendendo. Usa só as guerras que já são
 // buscadas para a classificação — nenhuma chamada extra à API.
 // ------------------------------------------------------------
-const FAIXAS_CV = [18, 17, 16];   // o resto vira "15 ou menos"
-
+// CV19 (nov/2026) ganhou faixa própria; o resto vira "15 ou menos"
 function distribuicaoCV(cvs) {
-    const d = { cv18: 0, cv17: 0, cv16: 0, cv15menos: 0 };
+    const d = { cv19: 0, cv18: 0, cv17: 0, cv16: 0, cv15menos: 0 };
     for (const cv of cvs) {
-        if (cv >= 18) d.cv18++;
+        if (cv >= 19) d.cv19++;
+        else if (cv === 18) d.cv18++;
         else if (cv === 17) d.cv17++;
         else if (cv === 16) d.cv16++;
         else d.cv15menos++;
@@ -171,7 +171,7 @@ function perfilDoTime(membros) {
 }
 
 function novaEstat() {
-    return { ataques: 0, triplas: 0, estrelas: 0, destruicao: 0, defesas: 0, triplasSofridas: 0, jogadores: new Map() };
+    return { ataques: 0, triplas: 0, estrelas: 0, destruicao: 0, defesas: 0, triplasSofridas: 0, jogadores: new Map(), bases: new Map() };
 }
 
 function somarGuerra(estat, lado, outro) {
@@ -190,12 +190,39 @@ function somarGuerra(estat, lado, outro) {
         }
     }
     // Defesa: quantas bases deste lado o outro lado derrubou com 3★
+    const melhorPorBase = new Map();          // defenderTag -> mais estrelas que tomou nesta guerra
     for (const m of outro.members || []) {
         for (const a of m.attacks || []) {
             e.defesas++;
             if (a.stars === 3) e.triplasSofridas++;
+            if (a.defenderTag) melhorPorBase.set(a.defenderTag, Math.max(melhorPorBase.get(a.defenderTag) ?? 0, a.stars || 0));
         }
     }
+    // Bases duras: por jogador, quantas guerras foi atacado e se caiu com 3★
+    for (const m of lado.members || []) {
+        if (!melhorPorBase.has(m.tag)) continue;
+        const estrelas = melhorPorBase.get(m.tag);
+        const b = e.bases.get(m.tag) || { nome: m.name, cv: m.townhallLevel, defesas: 0, estrelasSofridas: 0, triplasSofridas: 0 };
+        b.nome = m.name; b.cv = m.townhallLevel;
+        b.defesas++; b.estrelasSofridas += estrelas; if (estrelas === 3) b.triplasSofridas++;
+        e.bases.set(m.tag, b);
+    }
+}
+
+// Bases do adversário que ninguém derrubou com 3★ nesta liga (as 3 que mais seguraram).
+// Só entra quem está escalado na rodada; a posição é a do mapa desta guerra.
+function basesDuras(lado, e) {
+    if (!e) return [];
+    const ordem = [...(lado.members || [])].sort((a, b) => (a.mapPosition || 0) - (b.mapPosition || 0));
+    return ordem
+        .map((m, i) => ({ posicao: i + 1, m, b: e.bases.get(m.tag) }))
+        .filter(x => x.b && x.b.defesas > 0 && x.b.triplasSofridas === 0)
+        .sort((x, y) => y.b.defesas - x.b.defesas || x.b.estrelasSofridas / x.b.defesas - y.b.estrelasSofridas / y.b.defesas || x.posicao - y.posicao)
+        .slice(0, 3)
+        .map(x => ({
+            posicao: x.posicao, nome: x.m.name, cv: x.m.townhallLevel,
+            defesas: x.b.defesas, mediaSofrida: +(x.b.estrelasSofridas / x.b.defesas).toFixed(1)
+        }));
 }
 
 function resumoEstat(e) {
@@ -238,6 +265,7 @@ function montarRaioX(nos, adversario, estat) {
         vantagemNos,
         vantagemEles,
         adversarioNaLiga: resumoEstat(estat.get(adversario.tag)),
+        basesDuras: basesDuras(adversario, estat.get(adversario.tag)),
         nosNaLiga: resumoEstat(estat.get(nos.tag))
     };
 }
@@ -351,10 +379,15 @@ async function montarLiga(cla) {
 
             // --- Desempenho individual (só guerras que já começaram) ---
             if (g.state === 'inWar' || g.state === 'warEnded') {
+                // Mais estrelas que cada base nossa tomou nesta guerra
+                const sofridas = new Map();
+                for (const a of (adversario.members || []).flatMap(x => x.attacks || [])) {
+                    if (a.defenderTag) sofridas.set(a.defenderTag, Math.max(sofridas.get(a.defenderTag) ?? 0, a.stars || 0));
+                }
                 for (const m of membros) {
                     let j = jogadores.get(m.tag);
                     if (!j) {
-                        j = { tag: m.tag, nome: m.name, cv: m.townhallLevel, guerras: 0, ataques: 0, estrelas: 0, destruicaoTotal: 0, faltas: 0 };
+                        j = { tag: m.tag, nome: m.name, cv: m.townhallLevel, guerras: 0, ataques: 0, estrelas: 0, triplas: 0, destruicaoTotal: 0, faltas: 0, defesas: 0, estrelasSofridas: 0, triplasSofridas: 0 };
                         jogadores.set(m.tag, j);
                     }
                     j.nome = m.name;
@@ -364,9 +397,16 @@ async function montarLiga(cla) {
                     if (ataque) {
                         j.ataques += 1;
                         j.estrelas += ataque.stars;
+                        if (ataque.stars === 3) j.triplas += 1;
                         j.destruicaoTotal += ataque.destructionPercentage;
                     } else if (g.state === 'warEnded') {
                         j.faltas += 1;
+                    }
+                    if (sofridas.has(m.tag)) {
+                        const est = sofridas.get(m.tag);
+                        j.defesas += 1;
+                        j.estrelasSofridas += est;
+                        if (est === 3) j.triplasSofridas += 1;
                     }
                 }
             }
@@ -387,8 +427,12 @@ async function montarLiga(cla) {
     const listaJogadores = [...jogadores.values()]
         .map(j => ({
             tag: j.tag, nome: j.nome, cv: j.cv, guerras: j.guerras, ataques: j.ataques,
-            estrelas: j.estrelas, faltas: j.faltas,
-            destruicao: j.ataques > 0 ? +(j.destruicaoTotal / j.ataques).toFixed(1) : 0
+            estrelas: j.estrelas, triplas: j.triplas, faltas: j.faltas,
+            destruicao: j.ataques > 0 ? +(j.destruicaoTotal / j.ataques).toFixed(1) : 0,
+            // Defesa: guerras em que a base foi atacada e a média de estrelas que tomou (menor = melhor)
+            defesas: j.defesas,
+            triplasSofridas: j.triplasSofridas,
+            mediaSofrida: j.defesas > 0 ? +(j.estrelasSofridas / j.defesas).toFixed(1) : null
         }))
         .sort((a, b) => b.estrelas - a.estrelas || b.destruicao - a.destruicao || a.faltas - b.faltas);
 
@@ -478,14 +522,29 @@ async function buscarGuerraAtualDaLiga(cla = 'principal') {
 }
 
 // ------------------------------------------------------------
-// ALERTAS DA LIGA (só o clã principal, que é o do grupo do WhatsApp)
-//   1. Bagre: ataque com 0 ou 1 estrela
-//   2. Fim de rodada: faltando 2h ou menos, lista quem não atacou
+// ALERTAS DA LIGA NO WHATSAPP (todos vão pro grupo do Clash City BR)
+//   1. Rodada valendo: 1 mensagem por dia e por clã, com o resultado da
+//      rodada que acabou + a rodada que começou (adversário e força dos times)
+//   2. Bagre: ataque com 0 ou 1 estrela
+//   3. Fim de rodada: faltando 2h ou menos, placar + quem não atacou
+//   4. Liga encerrada: posição final no grupo, depois da última rodada
 //
 // Cada alerta é gravado no banco antes de ser enviado, então nunca
 // sai repetido — nem se o servidor reiniciar no meio da guerra.
 // Com simular=true não grava nem envia nada: só devolve o que faria.
 // ------------------------------------------------------------
+
+// Quais clãs mandam aviso. bagre=false desliga o aviso de bagre (0 ou 1 estrela) daquele clã.
+const ALERTAS_POR_CLA = {
+    principal: { bagre: true },
+    cla2: { bagre: true },
+    cla3: { bagre: true },
+    parceiro: { bagre: true }
+};
+const URL_LIGA = 'https://clashcitybr.github.io/liga/';
+const HORAS_MAX_RODADA = 3;     // rodada que começou há mais que isso: notícia velha, não manda
+const HORAS_MAX_ENCERRADA = 6;
+
 async function jaRegistrado(modelo, idAtaque) {
     return !!(await modelo.findUnique({ where: { idAtaque } }));
 }
@@ -501,84 +560,184 @@ async function registrarSeNovo(modelo, idAtaque) {
     }
 }
 
-async function sincronizarAlertasDaLiga({ simular = false } = {}) {
-    const resumo = { emLiga: false, simulacao: simular, primeiraVez: false, bagres: [], avisoFim: null };
-    if (!prisma) return resumo;
+function horaBrasilia(data) {
+    if (!data || isNaN(data)) return null;
+    const fuso = { timeZone: 'America/Sao_Paulo' };
+    const dia = d => d.toLocaleDateString('pt-BR', fuso);
+    const hora = data.toLocaleTimeString('pt-BR', { ...fuso, hour: '2-digit', minute: '2-digit' });
+    const agora = new Date();
+    if (dia(data) === dia(agora)) return `hoje às ${hora}`;
+    if (dia(data) === dia(new Date(agora.getTime() + 864e5))) return `amanhã às ${hora}`;
+    return `${dia(data).slice(0, 5)} às ${hora}`;
+}
 
-    const liga = await obterLiga('principal');
+function cvsDoTime(membros) {
+    const porCV = {};
+    for (const m of membros || []) porCV[m.townhallLevel] = (porCV[m.townhallLevel] || 0) + 1;
+    return Object.keys(porCV).map(Number).sort((a, b) => b - a).map(cv => `CV${cv} ×${porCV[cv]}`).join(' · ');
+}
 
-    // Na primeira varredura depois de instalar isso, os ataques ruins que JÁ
-    // aconteceram são só marcados como vistos, sem mandar mensagem — senão o
-    // grupo receberia vários avisos atrasados de uma vez.
-    const primeiraVez = !(await jaRegistrado(prisma.ataqueAnunciado, MARCADOR_ALERTAS));
+const pct = v => `${(v || 0).toFixed(1).replace('.', ',')}%`;
+
+function linhaResultado(g) {
+    const r = resultadoDe(g.clan, g.opponent);
+    const rotulo = { vitoria: '🏆 *VITÓRIA*', derrota: '💀 *DERROTA*', empate: '🤝 *EMPATE*' }[r];
+    return `Rodada ${g.liga.rodada}: ${rotulo} *${g.clan.stars || 0}★* (${pct(g.clan.destructionPercentage)}) x *${g.opponent.stars || 0}★* (${pct(g.opponent.destructionPercentage)}) ${g.opponent.name}`;
+}
+
+function linhaPosicao(liga, final = false) {
+    const nosso = (liga.classificacao || []).find(c => c.nosso);
+    if (!nosso) return null;
+    const total = (liga.classificacao || []).length;
+    return final
+        ? `🏅 *Posição final: ${nosso.posicao}º de ${total}* (${nosso.estrelas}★)`
+        : `🏅 Estamos em *${nosso.posicao}º de ${total}* no grupo (${nosso.estrelas}★)`;
+}
+
+function textoPlacarLiga(g) {
+    const n = g.clan.stars || 0, e = g.opponent.stars || 0;
+    let s;
+    if (n !== e) s = n > e ? 'estamos ganhando' : 'estamos perdendo';
+    else {
+        const dn = g.clan.destructionPercentage || 0, de = g.opponent.destructionPercentage || 0;
+        s = dn === de ? 'empatado' : (dn > de ? 'ganhando na destruição' : 'perdendo na destruição');
+    }
+    return `📊 Placar agora: *${n}★* x *${e}★* (${s})`;
+}
+
+function montarMsgRodada(liga, g, anterior) {
+    const nome = liga.clan?.nome || g.clan.name;
+    const eles = g.opponent;
+    let msg = `⚔️ *LIGA · ${nome}* ⚔️\n\n`;
+    if (anterior) msg += `${linhaResultado(anterior)}\n`;
+    const pos = linhaPosicao(liga);
+    if (anterior && pos) msg += `${pos}\n`;
+    if (anterior) msg += `\n`;
+
+    msg += `🔥 *Rodada ${g.liga.rodada} de ${g.liga.totalRodadas} valendo!*\n`;
+    msg += `🆚 *${eles.name}*${eles.clanLevel ? ` (nível ${eles.clanLevel})` : ''}\n`;
+    msg += `📏 ${g.teamSize} x ${g.teamSize} · 1 ataque por membro\n`;
+    const fim = horaBrasilia(parseDataCoC(g.endTime));
+    if (fim) msg += `⏰ Termina ${fim} (horário de Brasília)\n`;
+
+    const nos = cvsDoTime(g.clan.members), deles = cvsDoTime(eles.members);
+    if (nos || deles) {
+        msg += `\n🛡️ *Força dos times*\n`;
+        if (nos) msg += `Nós:  ${nos}\n`;
+        if (deles) msg += `Eles: ${deles}\n`;
+    }
+    msg += `\n🌐 ${URL_LIGA}`;
+    return msg;
+}
+
+function montarMsgLigaEncerrada(liga, ultima) {
+    const nome = liga.clan?.nome || ultima.clan.name;
+    let msg = `🏁 *LIGA ENCERRADA · ${nome}* 🏁\n\n`;
+    msg += `${linhaResultado(ultima)}\n\n`;
+    const pos = linhaPosicao(liga, true);
+    if (pos) msg += `${pos}\n`;
+    const nosso = (liga.classificacao || []).find(c => c.nosso);
+    if (nosso) {
+        const partes = [`${nosso.vitorias} ${nosso.vitorias === 1 ? 'vitória' : 'vitórias'}`];
+        if (nosso.empates) partes.push(`${nosso.empates} ${nosso.empates === 1 ? 'empate' : 'empates'}`);
+        partes.push(`${nosso.derrotas} ${nosso.derrotas === 1 ? 'derrota' : 'derrotas'}`);
+        msg += `📈 ${partes.join(' · ')}\n`;
+    }
+    const top = (liga.jogadores || []).filter(j => j.estrelas > 0).slice(0, 3);
+    if (top.length) msg += `⭐ *Mais estrelas:* ${top.map(j => `${j.nome} (${j.estrelas}★)`).join(', ')}\n`;
+    const faltas = (liga.jogadores || []).filter(j => j.faltas > 0).sort((a, b) => b.faltas - a.faltas);
+    if (faltas.length) msg += `😴 *Deixaram de atacar:* ${faltas.map(j => `${j.nome} (${j.faltas})`).join(', ')}\n`;
+    msg += `\n🌐 ${URL_LIGA}`;
+    return msg;
+}
+
+// Grava e envia (ou, simulando, só conta). Devolve true se enviou/enviaria.
+async function anunciar(modelo, id, montar, { simular, silencioso }) {
+    if (simular) return !(await jaRegistrado(modelo, id)) && !silencioso;
+    if (!(await registrarSeNovo(modelo, id))) return false;
+    if (silencioso) return false;
+    await enviarWhatsApp(montar());
+    return true;
+}
+
+async function alertasDoCla(cla, opcoesCla, { simular }) {
+    const resumo = { cla, emLiga: false, primeiraVez: false, rodada: null, bagres: [], avisoFim: null, encerrada: false };
+    const liga = await obterLiga(cla);
+    if (!liga.emLiga) return resumo;
+    resumo.emLiga = true;
+
+    // Primeira varredura de cada clã: o que JÁ aconteceu só é marcado como
+    // visto, sem mandar mensagem (senão chegariam vários avisos atrasados).
+    // O principal mantém o marcador antigo, que já está gravado.
+    const marcador = cla === 'principal' ? MARCADOR_ALERTAS : `${MARCADOR_ALERTAS}_${cla}`;
+    const primeiraVez = !(await jaRegistrado(prisma.ataqueAnunciado, marcador));
     resumo.primeiraVez = primeiraVez;
 
-    if (liga.emLiga) {
-        resumo.emLiga = true;
-        const agora = new Date();
+    const agora = new Date();
+    const guerras = liga._guerras || [];
+    const nome = liga.clan?.nome || cla;
 
-        for (const g of liga._guerras || []) {
-            const fim = parseDataCoC(g.endTime);
-            const acabouAgoraPouco = g.state === 'warEnded' && fim && (agora - fim) < 30 * 60 * 1000;
-            if (g.state !== 'inWar' && !acabouAgoraPouco) continue;
+    for (const g of guerras) {
+        const fim = parseDataCoC(g.endTime);
+        const inicio = parseDataCoC(g.startTime);
+        const rodada = g.liga.rodada;
+        const membros = g.clan.members || [];
 
-            const rodada = g.liga.rodada;
-            const membros = g.clan.members || [];
+        // ---------- 1. RODADA VALENDO (com o resultado da anterior) ----------
+        if (g.state === 'inWar') {
+            const anterior = guerras.find(x => x.liga.rodada === rodada - 1) || null;
+            // A Supercell às vezes demora uns minutos pra fechar a rodada anterior: espera a próxima varredura
+            const esperando = anterior && anterior.state !== 'warEnded' && inicio && (agora - inicio) < 60 * 60 * 1000;
+            if (!esperando) {
+                const velha = primeiraVez || !inicio || (agora - inicio) > HORAS_MAX_RODADA * 36e5;
+                const ok = await anunciar(prisma.ataqueAnunciado, `rodada_liga_${g.warTag}`,
+                    () => montarMsgRodada(liga, g, anterior?.state === 'warEnded' ? anterior : null),
+                    { simular, silencioso: velha });
+                if (ok) resumo.rodada = rodada;
+            }
+        }
 
-            // ---------- 1. BAGRE ----------
+        const acabouAgoraPouco = g.state === 'warEnded' && fim && (agora - fim) < 30 * 60 * 1000;
+        if (g.state !== 'inWar' && !acabouAgoraPouco) continue;
+
+        // ---------- 2. BAGRE ----------
+        if (opcoesCla.bagre) {
             for (const m of membros) {
                 const ataque = (m.attacks || [])[0];
                 if (!ataque || ataque.stars > 1) continue;
-
-                const idBagre = `bagre_liga_${g.warTag}_${m.tag}`;
-                const item = { nome: m.name, estrelas: ataque.stars, destruicao: ataque.destructionPercentage, rodada };
-
-                if (simular) {
-                    if (!(await jaRegistrado(prisma.ataqueBagreAnunciado, idBagre))) {
-                        resumo.bagres.push({ ...item, enviaria: !primeiraVez });
-                    }
-                    continue;
-                }
-
-                const novo = await registrarSeNovo(prisma.ataqueBagreAnunciado, idBagre);
-                if (!novo) continue;
-                resumo.bagres.push({ ...item, enviado: !primeiraVez });
-                if (primeiraVez) continue;
-
                 const estrelasTxt = ataque.stars === 1 ? '1 estrela' : '0 estrelas';
-                let msg = `🚨 *BAGRE DETECTADO NA LIGA!* 🚨\n\n`;
-                msg += `*${m.name}* acabou de atacar com o celular na bunda e fez *${estrelasTxt}* na rodada ${rodada} da Liga!\n`;
-                msg += `_(${Number(ataque.destructionPercentage).toFixed(0)}% de destruição)_ 💀😂`;
-                await enviarWhatsApp(msg);
+                const ok = await anunciar(prisma.ataqueBagreAnunciado, `bagre_liga_${g.warTag}_${m.tag}`, () => {
+                    let msg = `🚨 *BAGRE DETECTADO NA LIGA!* 🚨\n\n`;
+                    msg += `*${m.name}* acabou de atacar com o celular na bunda e fez *${estrelasTxt}* na rodada ${rodada} da Liga`;
+                    msg += cla === 'principal' ? `!\n` : ` pelo *${nome}*!\n`;
+                    msg += `_(${Number(ataque.destructionPercentage).toFixed(0)}% de destruição)_ 💀😂`;
+                    return msg;
+                }, { simular, silencioso: primeiraVez });
+                if (ok) resumo.bagres.push({ nome: m.name, estrelas: ataque.stars, rodada });
             }
+        }
 
-            // ---------- 2. FIM DE RODADA ----------
-            if (g.state !== 'inWar' || !fim) continue;
-            const horas = (fim - agora) / (1000 * 60 * 60);
-            if (horas <= 0 || horas > HORAS_AVISO_FIM) continue;
+        // ---------- 3. FIM DE RODADA ----------
+        if (g.state !== 'inWar' || !fim) continue;
+        const horas = (fim - agora) / 36e5;
+        if (horas <= 0 || horas > HORAS_AVISO_FIM) continue;
+        const pendentes = membros.filter(m => !m.attacks || m.attacks.length === 0);
+        if (pendentes.length === 0) continue;
 
-            const pendentes = membros.filter(m => !m.attacks || m.attacks.length === 0);
-            if (pendentes.length === 0) continue;
-
-            const idAviso = `aviso_fim_liga_${g.warTag}`;
-            const item = { rodada, adversario: g.opponent.name, horasRestantes: +horas.toFixed(2), pendentes: pendentes.map(m => m.name) };
-
-            if (simular) {
-                if (!(await jaRegistrado(prisma.ataqueAnunciado, idAviso))) resumo.avisoFim = { ...item, enviaria: true };
-                continue;
-            }
-
-            if (!(await registrarSeNovo(prisma.ataqueAnunciado, idAviso))) continue;
-            resumo.avisoFim = { ...item, enviado: true };
-
+        const ok = await anunciar(prisma.ataqueAnunciado, `aviso_fim_liga_${g.warTag}`, () => {
             let msg = `⚠️ *AVISO DE LIGA URGEEEENTE* ⚠️\n`;
-            msg += `Faltam menos de *${HORAS_AVISO_FIM} horas* para acabar a rodada ${rodada} da Liga contra *${g.opponent.name}*!\n\n`;
+            if (cla !== 'principal') msg += `*${nome}*\n`;
+            msg += `Faltam menos de *${HORAS_AVISO_FIM} horas* para acabar a rodada ${rodada} da Liga contra *${g.opponent.name}*!\n`;
+            msg += `${textoPlacarLiga(g)}\n\n`;
             msg += `Os seguintes membros ainda não atacaram:\n\n`;
             pendentes.forEach(m => { msg += `• *${m.name}*\n`; });
             msg += `\nNa Liga é só 1 ataque. Não prejudique o clã seu Bagre! 🏰⚔️`;
-            await enviarWhatsApp(msg);
+            return msg;
+        }, { simular, silencioso: false });
 
-            if (enviarPush) {
+        if (ok) {
+            resumo.avisoFim = { rodada, adversario: g.opponent.name, horasRestantes: +horas.toFixed(2), pendentes: pendentes.map(m => m.name) };
+            if (!simular && enviarPush && cla === 'principal') {
                 await enviarPush(
                     '⚠️ Ataques pendentes na Liga!',
                     `Faltam menos de ${HORAS_AVISO_FIM}h! ${pendentes.map(m => m.name).join(', ')} ainda não atacaram.`
@@ -587,11 +746,106 @@ async function sincronizarAlertasDaLiga({ simular = false } = {}) {
         }
     }
 
-    if (primeiraVez && !simular) {
-        await registrarSeNovo(prisma.ataqueAnunciado, MARCADOR_ALERTAS);
+    // ---------- 4. LIGA ENCERRADA ----------
+    const ultima = guerras.find(x => x.liga.rodada === liga.totalRodadas);
+    if (ultima && ultima.state === 'warEnded') {
+        const fim = parseDataCoC(ultima.endTime);
+        const velha = primeiraVez || !fim || (agora - fim) > HORAS_MAX_ENCERRADA * 36e5;
+        resumo.encerrada = await anunciar(prisma.ataqueAnunciado, `liga_encerrada_${liga.temporada}_${cla}`,
+            () => montarMsgLigaEncerrada(liga, ultima), { simular, silencioso: velha });
     }
 
+    if (primeiraVez && !simular) await registrarSeNovo(prisma.ataqueAnunciado, marcador);
     return resumo;
+}
+
+async function sincronizarAlertasDaLiga({ simular = false } = {}) {
+    const resumo = { emLiga: false, simulacao: simular, clas: [], bagres: [], avisosFim: [], rodadas: [], encerradas: [] };
+    if (!prisma) return resumo;
+
+    for (const [cla, opcoesCla] of Object.entries(ALERTAS_POR_CLA)) {
+        try {
+            const r = await alertasDoCla(cla, opcoesCla, { simular });
+            resumo.clas.push(r);
+            if (!r.emLiga) continue;
+            resumo.emLiga = true;
+            resumo.bagres.push(...r.bagres.map(b => ({ ...b, cla })));
+            if (r.avisoFim) resumo.avisosFim.push({ ...r.avisoFim, cla });
+            if (r.rodada) resumo.rodadas.push({ cla, rodada: r.rodada });
+            if (r.encerrada) resumo.encerradas.push(cla);
+        } catch (err) {
+            console.error(`[LIGA] Alertas do ${cla}:`, err.response?.status || err.message);
+        }
+    }
+    return resumo;
+}
+
+// ------------------------------------------------------------
+// FICHA DE CONVOCAÇÃO (só painel admin)
+//   guerra: 'in' | 'out' — a bandeirinha de guerra do perfil no jogo
+//   ligas:  soma das ligas guardadas no histórico + a liga em andamento
+// ------------------------------------------------------------
+const CACHE_PREF_MS = 6 * 60 * 60 * 1000;
+const cachePreferencia = new Map();       // tag -> { em, guerra }
+
+async function preferenciaDeGuerra(tag) {
+    const salvo = cachePreferencia.get(tag);
+    if (salvo && Date.now() - salvo.em < CACHE_PREF_MS) return salvo.guerra;
+    try {
+        const p = await cocGet(`/players/${encodeURIComponent(tag)}`);
+        const guerra = p.warPreference === 'in' || p.warPreference === 'out' ? p.warPreference : null;
+        cachePreferencia.set(tag, { em: Date.now(), guerra });
+        return guerra;
+    } catch (err) {
+        return salvo?.guerra ?? null;
+    }
+}
+
+function resumoLigasDoJogador(tag) {
+    const r = { temporadas: 0, ataques: 0, estrelas: 0, triplas: 0, comTriplas: 0, faltas: 0 };
+    const vistas = new Set();
+    const somar = (temporada, j) => {
+        if (!j) return;
+        const chave = `${temporada}`;
+        if (!vistas.has(chave)) { vistas.add(chave); r.temporadas++; }
+        r.ataques += j.ataques || 0;
+        r.estrelas += j.estrelas || 0;
+        r.faltas += j.faltas || 0;
+        // Ligas guardadas antes da ficha não têm triplas: a % usa só as que têm
+        if (typeof j.triplas === 'number') { r.triplas += j.triplas; r.comTriplas += j.ataques || 0; }
+    };
+    const aoVivo = new Set();
+    for (const { dados } of cacheLiga.values()) {
+        if (!dados?.emLiga) continue;
+        aoVivo.add(`${dados.temporada}|${dados.cla}`);
+        somar(dados.temporada, (dados.jogadores || []).find(j => j.tag === tag));
+    }
+    for (const temporada of Object.keys(historicoLiga)) {
+        for (const [cla, d] of Object.entries(historicoLiga[temporada])) {
+            if (aoVivo.has(`${temporada}|${cla}`)) continue;   // já contou a versão ao vivo
+            somar(temporada, (d.jogadores || []).find(j => j.tag === tag));
+        }
+    }
+    if (!r.temporadas) return null;
+    return {
+        temporadas: r.temporadas,
+        ataques: r.ataques,
+        faltas: r.faltas,
+        mediaEstrelas: r.ataques ? +(r.estrelas / r.ataques).toFixed(1) : null,
+        taxaTripla: r.comTriplas ? Math.round(r.triplas / r.comTriplas * 100) : null
+    };
+}
+
+async function montarFicha(tags) {
+    const lista = [...new Set(tags.map(t => String(t || '').trim().toUpperCase()).filter(t => /^#[0-9A-Z]{3,15}$/.test(t)))].slice(0, 250);
+    const ficha = {};
+    // Poucos pedidos de cada vez pra não estourar o limite da API
+    for (let i = 0; i < lista.length; i += 10) {
+        await Promise.all(lista.slice(i, i + 10).map(async tag => {
+            ficha[tag] = { guerra: await preferenciaDeGuerra(tag), ligas: resumoLigasDoJogador(tag) };
+        }));
+    }
+    return ficha;
 }
 
 function registrarRotasLiga(app, opcoes) {
@@ -606,12 +860,25 @@ function registrarRotasLiga(app, opcoes) {
     if (opcoes.autenticarAdmin) {
         app.post("/liga/sincronizar-alertas", opcoes.autenticarAdmin, async (req, res) => {
             try {
-                cacheLiga.delete('principal');   // força buscar dados novos
+                Object.keys(ALERTAS_POR_CLA).forEach(c => cacheLiga.delete(c));   // força buscar dados novos
                 const resumo = await sincronizarAlertasDaLiga({ simular: req.query.simular === '1' });
                 return res.status(200).json(resumo);
             } catch (err) {
                 console.error("[LIGA] Erro nos alertas:", err.response?.status, err.message);
                 return res.status(500).json({ erro: "Falha ao sincronizar alertas da liga.", detalhe: err.message });
+            }
+        });
+    }
+
+    // POST /liga/ficha { tags: [...] } → ficha de convocação (painel admin)
+    if (opcoes.autenticarAdmin) {
+        app.post("/liga/ficha", opcoes.autenticarAdmin, async (req, res) => {
+            try {
+                const tags = Array.isArray(req.body?.tags) ? req.body.tags : [];
+                return res.status(200).json(await montarFicha(tags));
+            } catch (err) {
+                console.error("[LIGA] Ficha:", err.message);
+                return res.status(500).json({ erro: "Falha ao montar a ficha de convocação." });
             }
         });
     }

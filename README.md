@@ -19,7 +19,7 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 1. A scheduled job (every 15 minutes) calls the `/sincronizar-guerra` route, which fetches the current war from the Supercell API.
 2. Each attack is stored in MongoDB through Prisma, without duplicates.
 3. The frontend (static, on GitHub Pages) calls this API with `fetch` to show rankings, profiles and history.
-4. At the end of each month, `/fechar-temporada` archives the season so the new ranking starts empty.
+4. At 00:05 (Brasília time) on the 1st of each month, the season is archived so the new ranking starts empty. Every close is saved as a new version of the month (old versions are never overwritten) and the members table is copied before it is reset.
 5. Write operations are protected by an Express middleware (`autenticarAdmin`) that checks the `x-admin-key` header against an environment variable.
 
 ## Endpoints
@@ -51,7 +51,10 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 | GET | `/defesas` | Defense statistics |
 | POST | `/sincronizar-guerra` 🔒 | Syncs the current war from Supercell (called by the scheduler) |
 | POST | `/processar-warlog` 🔒 | Processes the war log |
-| POST | `/fechar-temporada` 🔒 | Archives the current month |
+| POST | `/fechar-temporada` 🔒 | Archives the previous month (`?forcar=1` saves a new version of a month already archived) |
+| GET | `/historico/:mes/versoes` 🔒 | Saved versions of a month |
+| POST | `/historico/:mes/restaurar/:versao` 🔒 | Shows an older version again (saved as a new version) |
+| GET | `/copias-membros` 🔒 | Copies of the members table taken before each reset |
 | GET | `/historico` | List of archived seasons |
 | GET | `/historico/:mes` | Ranking of an archived month |
 | GET | `/capital/:cla` | Clan Capital data |
@@ -88,7 +91,6 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 | GET | `/uso/resumo` 🔒 | Usage summary for the clan leader |
 | GET | `/admin/verificar` 🔒 | Validates the admin key |
 | GET | `/api/instagram` | Proxy for the clan's Instagram feed |
-| DELETE | `/limpar-banco` 🔒 | Resets the monthly ranking to start a new month (after the old one is archived) |
 
 ## Running locally
 
