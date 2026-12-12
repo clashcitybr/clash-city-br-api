@@ -22,6 +22,7 @@ const { somaNiveis, melhoriasEntre, conquistaPorNivel } = require("./lib/evoluca
 const { traduzirLigaGuerra, FREQUENCIA_PT } = require("./lib/clas");
 const { mesAtualTexto, hojeBR } = require("./lib/datas");
 const { autenticarAdmin } = require("./lib/admin");
+const temporadas = require("./lib/temporadas");
 
 // Configura VAPID
 webpush.setVapidDetails(
@@ -2185,19 +2186,20 @@ cron.schedule("*/15 * * * *", async () => {
 });
 
 // ============================================================
-// CRON MENSAL: todo dia 1 às 00:05
+// CRON MENSAL: todo dia 1 às 00:05 de Brasília (com fuso fixo: se a VM
+// estiver em UTC, sem isso o mês fecharia às 21:05 do último dia)
+// Chama a função direto, sem passar pela rota HTTP.
 // ============================================================
 cron.schedule("5 0 1 * *", async () => {
     console.log("[CRON MENSAL] Iniciando fechamento de temporada...");
     try {
-        await axios.post(`http://localhost:3333/fechar-temporada`, {}, {
-            headers: { 'x-admin-key': process.env.ADMIN_KEY }
-        });
-        console.log("[CRON MENSAL] Temporada fechada com sucesso.");
+        const { status, corpo } = await temporadas.fecharTemporada(prisma, { origem: "cron" });
+        if (status === 200) console.log("[CRON MENSAL] Temporada fechada com sucesso.");
+        else console.error("[CRON MENSAL] Temporada não fechada:", corpo.erro || corpo.mensagem);
     } catch (err) {
-        console.error("[CRON MENSAL] Erro ao fechar temporada:", err.response?.data || err.message);
+        console.error("[CRON MENSAL] Erro ao fechar temporada:", err.message);
     }
-});
+}, { timezone: "America/Sao_Paulo" });
 // ============================================================
 // ROTA: PROCESSAR WARLOG
 // ============================================================
@@ -2263,46 +2265,52 @@ app.post("/processar-warlog", autenticarAdmin, async (request, response) => {
 // ============================================================
 // ROTA: FECHAR TEMPORADA
 // ============================================================
+// Cada fechamento vira uma versão nova do mês e, antes de zerar, os
+// membros são copiados (regras em lib/temporadas.js).
 app.post("/fechar-temporada", autenticarAdmin, async (request, response) => {
     try {
-        const membros = await prisma.membro.findMany({ orderBy: { totalEstrelas: "desc" } });
-
-        if (membros.length === 0) {
-            return response.status(400).json({ mensagem: "Nenhum membro encontrado para arquivar." });
-        }
-
-        const agora = new Date();
-        const mesAnterior = new Date(agora.getFullYear(), agora.getMonth() - 1, 1);
-        const mes = `${mesAnterior.getFullYear()}-${String(mesAnterior.getMonth() + 1).padStart(2, '0')}`;
-
-        const existente = await prisma.temporada.findUnique({ where: { mes } });
-        if (existente && request.query.forcar !== "1") {
-            return response.status(409).json({ erro: `Temporada ${mes} já foi arquivada. Use ?forcar=1 para sobrescrever.` });
-        }
-        // Só entra no arquivo do mês quem participou de pelo menos uma guerra.
-        // Quem saiu do clã (ou não guerreou) continua na tabela de membros,
-        // mas não aparece no ranking arquivado com tudo zerado.
-        const snapshot = ordenarRanking(membros.filter(m => m.guerras > 0).map((m) => ({
-            tag: m.tag,
-            nome: m.nome,
-            cv: m.cv,
-            status: m.status,
-            totalEstrelas: m.totalEstrelas,
-            totalDestruicao: m.totalDestruicao,
-            guerras: m.guerras,
-            mediaEstrelas: m.guerras > 0 ? parseFloat((m.totalEstrelas / m.guerras).toFixed(2)) : 0,
-            mediaPorcentagem: m.guerras > 0 ? parseFloat(((m.totalDestruicao / m.guerras) / 2).toFixed(2)) : 0
-        })));
-
-        await prisma.temporada.upsert({ where: { mes }, update: { snapshot }, create: { mes, snapshot } });
-        await prisma.membro.updateMany({ data: { totalEstrelas: 0, totalDestruicao: 0, guerras: 0, guerrasIds: [] } });
-        await prisma.ataqueAnunciado.deleteMany({});
-        await prisma.ataqueBagreAnunciado.deleteMany({});
-
-        console.log(`[TEMPORADA] Mês ${mes} arquivado com ${snapshot.length} participantes (de ${membros.length} membros no banco).`);
-        return response.status(200).json({ mensagem: `Temporada ${mes} arquivada com sucesso!`, membrosArquivados: snapshot.length });
+        const { status, corpo } = await temporadas.fecharTemporada(prisma, {
+            forcar: request.query.forcar === "1",
+            origem: "admin"
+        });
+        return response.status(status).json(corpo);
     } catch (error) {
         return response.status(500).json({ erro: "Falha ao fechar temporada.", detalhe: error.message });
+    }
+});
+
+// Versões salvas de um mês (admin)
+app.get("/historico/:mes/versoes", autenticarAdmin, async (request, response) => {
+    try {
+        return response.status(200).json(await temporadas.listarVersoes(prisma, request.params.mes));
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
+    }
+});
+
+// Volta o mês para uma versão antiga. Vira mais uma versão; nada é apagado.
+app.post("/historico/:mes/restaurar/:versao", autenticarAdmin, async (request, response) => {
+    try {
+        const versao = parseInt(request.params.versao, 10);
+        if (!Number.isInteger(versao) || versao < 1) return response.status(400).json({ erro: "Versão inválida." });
+        const { status, corpo } = await temporadas.restaurarVersao(prisma, request.params.mes, versao, { origem: "admin" });
+        return response.status(status).json(corpo);
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
+    }
+});
+
+// Cópias dos membros feitas antes de zerar (admin). Só o resumo; a cópia
+// inteira fica no banco, na coleção CopiaMembros.
+app.get("/copias-membros", autenticarAdmin, async (request, response) => {
+    try {
+        const copias = await prisma.copiaMembros.findMany({ orderBy: { criadoEm: "desc" }, take: 50 });
+        return response.status(200).json(copias.map(c => ({
+            id: c.id, motivo: c.motivo, origem: c.origem, criadoEm: c.criadoEm,
+            membros: Array.isArray(c.membros) ? c.membros.length : 0
+        })));
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
     }
 });
 
@@ -2333,17 +2341,8 @@ app.get("/historico/:mes", async (request, response) => {
     }
 });
 
-// ============================================================
-// ROTA: ZERAR BANCO
-// ============================================================
-app.delete("/limpar-banco", autenticarAdmin, async (request, response) => {
-    try {
-        await prisma.membro.deleteMany({});
-        return response.status(200).json({ mensagem: "Banco de dados resetado com sucesso!" });
-    } catch (error) {
-        return response.status(500).json({ erro: error.message });
-    }
-});
+// A rota DELETE /limpar-banco (apagava todos os membros só com a chave
+// de admin) foi removida em dez/2026: nenhuma página usava.
 
 // ============================================================
 // ROTA PROXY: INSTAGRAM
