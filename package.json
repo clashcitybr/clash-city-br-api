@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
-    "prisma:generate": "prisma generate"
+    "prisma:generate": "prisma generate",
+    "banco:local": "docker compose up -d --wait",
+    "exemplos": "node scripts/exemplos.js",
+    "exemplos:limpar": "node scripts/exemplos.js limpar"
   },
   "license": "ISC",
   "dependencies": {

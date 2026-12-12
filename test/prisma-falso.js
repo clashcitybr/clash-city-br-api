@@ -3,13 +3,14 @@
 function criarPrismaFalso(inicial = {}) {
     const db = {
         membro: [], temporada: [], temporadaVersao: [], copiaMembros: [],
-        ataqueAnunciado: [], ataqueBagreAnunciado: [],
+        ataqueAnunciado: [], ataqueBagreAnunciado: [], ataqueRegistrado: [], convocacaoCWL: [],
         ...JSON.parse(JSON.stringify(inicial))
     };
     let seq = 0;
     const falhar = {};
     const copia = x => JSON.parse(JSON.stringify(x));
-    const bate = (doc, where = {}) => Object.entries(where).every(([k, v]) => doc[k] === v);
+    const bate = (doc, where = {}) => Object.entries(where).every(([k, v]) =>
+        v && typeof v === "object" && "startsWith" in v ? String(doc[k] ?? "").startsWith(v.startsWith) : doc[k] === v);
     const checar = (nome, op) => { if (falhar[`${nome}.${op}`]) throw new Error(`falha simulada em ${nome}.${op}`); };
 
     const colecao = nome => ({
@@ -47,11 +48,11 @@ function criarPrismaFalso(inicial = {}) {
             for (const d of db[nome]) Object.assign(d, copia(data));
             return { count: db[nome].length };
         },
-        async deleteMany() {
+        async deleteMany({ where } = {}) {
             checar(nome, "deleteMany");
-            const count = db[nome].length;
-            db[nome] = [];
-            return { count };
+            const antes = db[nome].length;
+            db[nome] = db[nome].filter(d => !bate(d, where));
+            return { count: antes - db[nome].length };
         }
     });
 

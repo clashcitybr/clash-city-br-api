@@ -111,6 +111,25 @@ You need:
 
 On the first run, scan the QR code shown in the terminal to connect WhatsApp. The session is saved locally and is never committed.
 
+### Local development without Supercell (example data)
+
+Runs against a MongoDB on your own machine, with fictional data, no WhatsApp and no Supercell token. Needs Docker.
+
+```bash
+npm install
+cp .env.local.example .env      # local database + MODO_EXEMPLO=1
+npm run banco:local             # MongoDB in Docker (replica set, required by Prisma)
+npx prisma db push && npx prisma generate
+npm run exemplos                # loads exemplos/guerra.json
+npm start                       # http://localhost:3333
+npm run exemplos:limpar         # deletes only the example data
+```
+
+- `npm run exemplos -- carregar path/to/ultima-guerra.json` loads any war saved in the Supercell format, such as a copy of the server's `ultima-guerra.json` ("war snapshot").
+- Everything created is marked: player tags start with `#EXEMPLO` (letters that never appear in real tags) and other ids with `exemplo-`. The clean-up command deletes only those.
+- The script refuses to run when `DATABASE_URL` is not a local `mongodb://` address (for example any `mongodb+srv://` Atlas URL). With `MODO_EXEMPLO=1` the server also refuses to start on a non-local database, does not connect to WhatsApp, and `/guerra-atual` returns the example war.
+- To open the pages against it, point `BACKEND_URL` in the front's `config.js` to `http://localhost:3333` (only on your machine) and serve the page from an origin listed in `CORS_ORIGENS`.
+
 ## Project structure
 
 ```
@@ -127,8 +146,11 @@ lib/                Pure business rules, with no database, file or network acces
   admin.js          Admin keys (one per person), timing-safe check and action log
   cors.js           Allowed browser origins
   temporadas.js     Season close with versions and member copy
+  exemplos.js       Example data for local development (local-database guard)
 test/               Automated tests (Node's built-in test runner)
 prisma/             Database schema
+scripts/            Command-line tools (npm run exemplos)
+exemplos/           Fictional war used as example data
 ```
 
 The one-off maintenance scripts (`investigar-liga.js`, `recuperar-guerras.js`, `recuperar-defesas-ngrok.py`) stay in the root on purpose: they read and write files next to themselves on the server.

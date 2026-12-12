@@ -23,13 +23,32 @@ const { mesAtualTexto, hojeBR } = require("./lib/datas");
 const { autenticarAdmin, registroAdmin } = require("./lib/admin");
 const { criarCors } = require("./lib/cors");
 const temporadas = require("./lib/temporadas");
+const exemplos = require("./lib/exemplos");
 
-// Configura VAPID
-webpush.setVapidDetails(
-    'mailto:admin@clashcitybr.com',
-    process.env.VAPID_PUBLIC_KEY,
-    process.env.VAPID_PRIVATE_KEY
-);
+// MODO_EXEMPLO=1: para desenvolver no PC sem a Supercell e sem WhatsApp.
+// Só liga com banco local; com o banco real o servidor nem sobe.
+const MODO_EXEMPLO = process.env.MODO_EXEMPLO === "1";
+if (MODO_EXEMPLO) {
+    const local = exemplos.bancoEhLocal(process.env.DATABASE_URL);
+    if (!local.ok) {
+        console.error(`[MODO_EXEMPLO] Recusado: ${local.motivo} Desligue MODO_EXEMPLO ou use o banco local.`);
+        process.exit(1);
+    }
+    console.log("[MODO_EXEMPLO] Ligado: banco local, sem WhatsApp, /guerra-atual mostra exemplos/guerra.json.");
+}
+
+// Configura VAPID (no modo exemplo pode faltar: o push só fica desligado)
+if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+    webpush.setVapidDetails(
+        'mailto:admin@clashcitybr.com',
+        process.env.VAPID_PUBLIC_KEY,
+        process.env.VAPID_PRIVATE_KEY
+    );
+} else if (MODO_EXEMPLO) {
+    console.log("[MODO_EXEMPLO] Sem chaves VAPID: push desligado.");
+} else {
+    throw new Error("VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY não configuradas.");
+}
 
 // Inscrições de notificação push. Ficam na memória para uso rápido e são
 // gravadas num arquivo a cada mudança — assim sobrevivem quando o servidor
@@ -640,6 +659,14 @@ app.get("/membros", async (request, response) => {
 });
 
 app.get("/guerra-atual", async (request, response) => {
+    if (MODO_EXEMPLO) {
+        try {
+            const guerra = JSON.parse(fs.readFileSync(path.join(__dirname, "exemplos", "guerra.json"), "utf8"));
+            return response.status(200).json(exemplos.montarExemplos(guerra).guerra);
+        } catch (error) {
+            return response.status(500).json({ erro: "Falha ao ler exemplos/guerra.json." });
+        }
+    }
     try {
         const apiResponse = await axios.get(`${api_base}/clans/${clan_tag}/currentwar`, {
             headers: {
@@ -2464,6 +2491,7 @@ app.delete("/cwl/:cla", autenticarAdmin, async (req, res) => {
 // ============================================================
 app.listen(3333, () => {
     console.log("Servidor Express rodando na porta 3333!");
+    if (MODO_EXEMPLO) return;   // no PC não conecta no WhatsApp do clã
     setTimeout(() => {
         console.log("Iniciando o subsistema do WhatsApp com Baileys...");
         conectarWhatsApp();

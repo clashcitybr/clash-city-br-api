@@ -24,7 +24,7 @@ jobs:
 
       - name: Verificar sintaxe
         run: |
-          for arquivo in server.js liga-guerras.js investigar-liga.js recuperar-guerras.js lib/*.js; do
+          for arquivo in server.js liga-guerras.js investigar-liga.js recuperar-guerras.js lib/*.js scripts/*.js; do
             node --check "$arquivo"
           done
 
