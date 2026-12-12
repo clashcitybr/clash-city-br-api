@@ -21,6 +21,7 @@ evolucao.json
 ataques.json
 ultima-guerra.json
 admin-log.jsonl
+retrospectivas-avisadas.json
 *.tmp
 
 # Prisma generated client
