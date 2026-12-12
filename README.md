@@ -20,7 +20,8 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 2. Each attack is stored in MongoDB through Prisma, without duplicates.
 3. The frontend (static, on GitHub Pages) calls this API with `fetch` to show rankings, profiles and history.
 4. At 00:05 (Brasília time) on the 1st of each month, the season is archived so the new ranking starts empty. Every close is saved as a new version of the month (old versions are never overwritten) and the members table is copied before it is reset.
-5. Write operations are protected by an Express middleware (`autenticarAdmin`): each admin has their own named key (`ADMIN_KEYS`), compared with `crypto.timingSafeEqual`, and every admin action is logged to `admin-log.jsonl` (who, what, when). CORS only allows the site's origin.
+5. Between the 1st and the 3rd of the month, at 20:00 (Brasília), one recap message of the closed month goes to the WhatsApp group, once the last war of that month has ended (on the 3rd it is sent anyway). Each month is sent at most once (tracked in `retrospectivas-avisadas.json`).
+6. Write operations are protected by an Express middleware (`autenticarAdmin`): each admin has their own named key (`ADMIN_KEYS`), compared with `crypto.timingSafeEqual`, and every admin action is logged to `admin-log.jsonl` (who, what, when). CORS only allows the site's origin.
 
 ## Endpoints
 
@@ -57,6 +58,8 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 | GET | `/copias-membros` 🔒 | Copies of the members table taken before each reset |
 | GET | `/historico` | List of archived seasons |
 | GET | `/historico/:mes` | Ranking of an archived month |
+| GET | `/retrospectiva` | Month recap of the last closed month: podium, most 3-star attacks, defense leader ("Muralha"), best 3-star streak |
+| GET | `/retrospectiva/:mes` | Same recap for a given closed month (`YYYY-MM`) |
 | GET | `/capital/:cla` | Clan Capital data |
 
 **League (CWL)**

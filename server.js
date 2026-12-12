@@ -24,6 +24,7 @@ const { autenticarAdmin, registroAdmin } = require("./lib/admin");
 const { criarCors } = require("./lib/cors");
 const temporadas = require("./lib/temporadas");
 const exemplos = require("./lib/exemplos");
+const retrospectiva = require("./lib/retrospectiva");
 
 // MODO_EXEMPLO=1: para desenvolver no PC sem a Supercell e sem WhatsApp.
 // Só liga com banco local; com o banco real o servidor nem sobe.
@@ -452,7 +453,7 @@ async function conectarWhatsApp() {
 async function enviarMensagemWhatsApp(mensagem) {
     if (!sock) {
         console.error("WhatsApp não está conectado.");
-        return;
+        return false;
     }
 
     try {
@@ -462,12 +463,14 @@ async function enviarMensagemWhatsApp(mensagem) {
         if (grupo) {
             await sock.sendMessage(grupo.id, { text: mensagem });
             console.log("Mensagem enviada para o grupo!");
+            return true;
         } else {
             console.error("Grupo CLASH CITY BR não encontrado.");
         }
     } catch (err) {
         console.error("Erro ao enviar mensagem WhatsApp:", err.message);
     }
+    return false;
 }
 
 // ============================================================
@@ -552,7 +555,7 @@ app.delete("/subscribe", (req, res) => {
 // a pessoa). Guarda só os últimos 120 dias, num arquivo próprio.
 // ============================================================
 const ARQUIVO_USO = path.join(__dirname, "uso.json");
-const PAGINAS_USO = new Set(["home", "ranking", "membros", "capital", "ataques", "historico", "perfil", "mapa", "meu-painel", "liga"]);
+const PAGINAS_USO = new Set(["home", "ranking", "membros", "capital", "ataques", "historico", "perfil", "mapa", "meu-painel", "liga", "retrospectiva"]);
 const DIAS_USO = 120;
 
 function carregarUso() {
@@ -2371,6 +2374,101 @@ app.get("/historico/:mes", async (request, response) => {
         return response.status(500).json({ erro: error.message });
     }
 });
+
+// ============================================================
+// RETROSPECTIVA DO MÊS (página controle-cla/retrospectiva.html)
+// Pódio, quem mais fez 3★, Muralha e melhor sequência de um mês
+// já fechado. Regras em lib/retrospectiva.js.
+// ============================================================
+const URL_RETROSPECTIVA = "https://clashcitybr.github.io/controle-cla/retrospectiva.html";
+const ARQUIVO_RETRO_AVISOS = path.join(__dirname, "retrospectivas-avisadas.json");
+const cacheRetrospectiva = new Map();   // mes -> { em, dados }
+
+async function obterRetrospectiva(mes) {
+    const guardada = cacheRetrospectiva.get(mes);
+    if (guardada && Date.now() - guardada.em < 10 * 60 * 1000) return guardada.dados;
+
+    const info = retrospectiva.lerMes(mes);
+    const temporada = info && await prisma.temporada.findUnique({ where: { mes } });
+    if (!temporada) return null;
+    const ataques = await prisma.ataqueRegistrado.findMany({ where: { warId: { startsWith: info.prefixoGuerra } } });
+    const dados = retrospectiva.montarRetrospectiva({
+        mes,
+        snapshot: Array.isArray(temporada.snapshot) ? temporada.snapshot : [],
+        ataques,
+        defesasDoMes: defesas[mes] || null,
+        guerras: Object.values(guerrasDetalhe)
+    });
+    cacheRetrospectiva.set(mes, { em: Date.now(), dados });
+    return dados;
+}
+
+// Último mês fechado (só meses reais, sem os de exemplo)
+async function ultimoMesFechado() {
+    const lista = await prisma.temporada.findMany({ orderBy: { mes: "desc" } });
+    return lista.map(t => t.mes).find(m => /^\d{4}-\d{2}$/.test(m)) || null;
+}
+
+app.get("/retrospectiva", async (request, response) => {
+    try {
+        const mes = await ultimoMesFechado();
+        if (!mes) return response.status(404).json({ erro: "Nenhum mês fechado ainda." });
+        return response.status(200).json(await obterRetrospectiva(mes));
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
+    }
+});
+
+app.get("/retrospectiva/:mes", async (request, response) => {
+    try {
+        const { mes } = request.params;
+        if (!retrospectiva.lerMes(mes)) return response.status(400).json({ erro: "Mês inválido (use AAAA-MM)." });
+        const dados = await obterRetrospectiva(mes);
+        if (!dados) return response.status(404).json({ erro: "Esse mês ainda não foi fechado." });
+        return response.status(200).json(dados);
+    } catch (error) {
+        return response.status(500).json({ erro: error.message });
+    }
+});
+
+function carregarRetroAvisos() {
+    try { return JSON.parse(fs.readFileSync(ARQUIVO_RETRO_AVISOS, "utf8")).avisados || []; }
+    catch { return []; }
+}
+function salvarRetroAvisos(avisados) {
+    try { fs.writeFileSync(ARQUIVO_RETRO_AVISOS, JSON.stringify({ avisados })); }
+    catch (err) { console.error("[Retrospectiva] Não foi possível salvar:", err.message); }
+}
+
+// A ÚNICA mensagem do mês no grupo. Dias 1 a 3 às 20h de Brasília: manda
+// quando a última guerra do mês fechado já acabou (no dia 3, manda de todo jeito).
+async function avisarRetrospectivaDoMes(agora = new Date()) {
+    const mes = temporadas.mesAnteriorBR(agora);
+    const diaBR = Number(hojeBR(agora).slice(8, 10));
+    const jaAvisados = carregarRetroAvisos();
+    const guerraAtual = await obterGuerraAtualPainel().catch(() => null);
+    const decisao = retrospectiva.decidirAviso({ mes, diaBR, jaAvisados, guerraAtual });
+    if (!decisao.enviar) {
+        console.log(`[Retrospectiva] ${mes}: sem aviso agora (${decisao.motivo}).`);
+        return false;
+    }
+    cacheRetrospectiva.delete(mes);
+    const dados = await obterRetrospectiva(mes);
+    if (!dados || !dados.podio.length) {
+        console.log(`[Retrospectiva] ${mes}: mês ainda não fechado ou vazio, nada enviado.`);
+        return false;
+    }
+    const enviado = await enviarMensagemWhatsApp(retrospectiva.textoWhatsApp(dados, `${URL_RETROSPECTIVA}?mes=${mes}`));
+    if (enviado) {
+        salvarRetroAvisos([...jaAvisados, mes].slice(-24));
+        console.log(`[Retrospectiva] ${mes}: mensagem enviada ao grupo.`);
+    }
+    return enviado;
+}
+
+cron.schedule("0 20 1-3 * *", () => {
+    avisarRetrospectivaDoMes().catch(err => console.error("[Retrospectiva]", err.message));
+}, { timezone: "America/Sao_Paulo" });
 
 // A rota DELETE /limpar-banco (apagava todos os membros só com a chave
 // de admin) foi removida em dez/2026: nenhuma página usava.
