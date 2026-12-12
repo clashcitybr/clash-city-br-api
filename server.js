@@ -1,7 +1,6 @@
 ﻿require("dotenv").config();
 
 const express = require("express");
-const cors = require("cors");
 const axios = require("axios");
 const cron = require("node-cron");
 const { PrismaClient } = require("@prisma/client");
@@ -21,7 +20,8 @@ const { texto, validarExercito } = require("./lib/ataques");
 const { somaNiveis, melhoriasEntre, conquistaPorNivel } = require("./lib/evolucao");
 const { traduzirLigaGuerra, FREQUENCIA_PT } = require("./lib/clas");
 const { mesAtualTexto, hojeBR } = require("./lib/datas");
-const { autenticarAdmin } = require("./lib/admin");
+const { autenticarAdmin, registroAdmin } = require("./lib/admin");
+const { criarCors } = require("./lib/cors");
 const temporadas = require("./lib/temporadas");
 
 // Configura VAPID
@@ -454,19 +454,8 @@ async function enviarMensagemWhatsApp(mensagem) {
 // ============================================================
 // MIDDLEWARES
 // ============================================================
-app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, ngrok-skip-browser-warning, x-admin-key');
-    if (req.method === 'OPTIONS') return res.sendStatus(200);
-    next();
-});
-
-app.use(cors({
-    origin: '*',
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning']
-}));
+// CORS: só o site (regras em lib/cors.js)
+app.use(criarCors());
 
 app.use(express.json());
 
@@ -626,7 +615,13 @@ app.get("/uso/resumo", autenticarAdmin, (req, res) => {
 
 // Só confere a senha admin — não altera nada
 app.get("/admin/verificar", autenticarAdmin, (req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, nome: req.admin });
+});
+
+// Registro das ações de admin (quem, o quê, quando). Mais novo primeiro.
+app.get("/admin/registro", autenticarAdmin, (req, res) => {
+    const limite = Math.min(parseInt(req.query.limite, 10) || 100, 1000);
+    res.json(registroAdmin.ler(limite));
 });
 
 // ============================================================
@@ -2098,11 +2093,13 @@ async function recuperarGuerraPerdida(dadosAtuais) {
     await processarDadosGuerra({ ...foto, state: "warEnded" });
 }
 
-app.post("/sincronizar-guerra", autenticarAdmin, async (request, response) => {
+// Busca a guerra atual na Supercell e grava. Usada pela rota e pelo cron.
+// Devolve { status, corpo } (status HTTP).
+async function sincronizarGuerra() {
     try {
 
         if (!process.env.CLASH_API_KEY) {
-            return response.status(500).json({ erro: "CLASH_API_KEY não configurada." });
+            return { status: 500, corpo: { erro: "CLASH_API_KEY não configurada." } };
         }
 
         console.log("[DEBUG] Disparando requisição para a Supercell...");
@@ -2120,7 +2117,7 @@ app.post("/sincronizar-guerra", autenticarAdmin, async (request, response) => {
         if (dadosGuerra.state === "notInWar") {
             try { await recuperarGuerraPerdida(dadosGuerra); }
             catch (err) { console.error("[Recuperação] Falha:", err.message); }
-            return response.status(400).json({ mensagem: "Nenhuma guerra ativa encontrada no momento." });
+            return { status: 400, corpo: { mensagem: "Nenhuma guerra ativa encontrada no momento." } };
         }
 
         // Se uma guerra acabou e a próxima começou entre duas varreduras, a
@@ -2132,14 +2129,19 @@ app.post("/sincronizar-guerra", autenticarAdmin, async (request, response) => {
 
         await processarDadosGuerra(dadosGuerra);
 
-        return response.status(200).json({ mensagem: "Desempenho de guerra atualizado com sucesso!" });
+        return { status: 200, corpo: { mensagem: "Desempenho de guerra atualizado com sucesso!" } };
 
     } catch (error) {
         console.error("Erro interno:", error.message);
         console.error("Status Supercell:", error.response?.status);
         console.error("Dados Supercell:", JSON.stringify(error.response?.data));
-        return response.status(500).json({ erro: "Falha interna na sincronização.", detalhe: error.message });
+        return { status: 500, corpo: { erro: "Falha interna na sincronização.", detalhe: error.message } };
     }
+}
+
+app.post("/sincronizar-guerra", autenticarAdmin, async (request, response) => {
+    const { status, corpo } = await sincronizarGuerra();
+    return response.status(status).json(corpo);
 });
 
 // ============================================================
@@ -2166,11 +2168,13 @@ setTimeout(() => registrarEvolucaoDiaria().catch(() => {}), 2 * 60 * 1000);
 // ============================================================
 cron.schedule("*/15 * * * *", async () => {
     console.log("Iniciando varredura automatizada na API da Supercell...");
+    // Chama a função direto (antes ia por HTTP em localhost:3333 com a chave)
     try {
-        await axios.post(`http://localhost:3333/sincronizar-guerra`, {}, { headers: { 'x-admin-key': process.env.ADMIN_KEY } });
-        console.log("Varredura automatizada concluída com sucesso.");
+        const { status, corpo } = await sincronizarGuerra();
+        if (status === 200) console.log("Varredura automatizada concluída com sucesso.");
+        else console.error("Aviso da varredura automatizada:", corpo.mensagem || corpo.erro);
     } catch (err) {
-        console.error("Aviso da varredura automatizada:", err.response?.data?.mensagem || err.message);
+        console.error("Aviso da varredura automatizada:", err.message);
     }
 
     // Alertas da Liga (rodada, bagre, fim de rodada e liga encerrada) — só fazem algo se o clã estiver em Liga

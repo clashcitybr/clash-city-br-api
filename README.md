@@ -20,7 +20,7 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 2. Each attack is stored in MongoDB through Prisma, without duplicates.
 3. The frontend (static, on GitHub Pages) calls this API with `fetch` to show rankings, profiles and history.
 4. At 00:05 (Brasília time) on the 1st of each month, the season is archived so the new ranking starts empty. Every close is saved as a new version of the month (old versions are never overwritten) and the members table is copied before it is reset.
-5. Write operations are protected by an Express middleware (`autenticarAdmin`) that checks the `x-admin-key` header against an environment variable.
+5. Write operations are protected by an Express middleware (`autenticarAdmin`): each admin has their own named key (`ADMIN_KEYS`), compared with `crypto.timingSafeEqual`, and every admin action is logged to `admin-log.jsonl` (who, what, when). CORS only allows the site's origin.
 
 ## Endpoints
 
@@ -89,7 +89,8 @@ REST API that powers [Clash City BR](https://github.com/clashcitybr/clashcitybr.
 |---|---|---|
 | POST | `/uso` | Records anonymous usage events |
 | GET | `/uso/resumo` 🔒 | Usage summary for the clan leader |
-| GET | `/admin/verificar` 🔒 | Validates the admin key |
+| GET | `/admin/verificar` 🔒 | Validates the admin key and returns the admin's name |
+| GET | `/admin/registro` 🔒 | Latest admin actions (who, what, when) |
 | GET | `/api/instagram` | Proxy for the clan's Instagram feed |
 
 ## Running locally
@@ -123,7 +124,9 @@ lib/                Pure business rules, with no database, file or network acces
   evolucao.js       Account progress between snapshots and achievement tiers
   clas.js           Translation of league names to Portuguese
   datas.js          Month and day helpers (Brasília time zone)
-  admin.js          Admin key middleware
+  admin.js          Admin keys (one per person), timing-safe check and action log
+  cors.js           Allowed browser origins
+  temporadas.js     Season close with versions and member copy
 test/               Automated tests (Node's built-in test runner)
 prisma/             Database schema
 ```
